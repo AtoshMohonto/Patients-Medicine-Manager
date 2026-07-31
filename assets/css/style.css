@@ -1,0 +1,17 @@
+:root {
+  color-scheme: light;
+}
+
+body {
+  font-family: 'Inter', 'Segoe UI', sans-serif;
+  background: linear-gradient(135deg, #f8fcff 0%, #eef7fb 100%);
+}
+
+.card-sheen {
+  background: linear-gradient(135deg, rgba(255,255,255,0.98), rgba(240,249,255,0.95));
+  box-shadow: 0 20px 45px -24px rgba(15, 118, 110, 0.35);
+}
+
+.med-pill {
+  border-left: 4px solid #0f766e;
+}
