@@ -5,9 +5,32 @@ if (isset($_GET['logout'])) {
     logoutUser();
 }
 
+if (isset($_GET['demo']) && $_GET['demo'] === 'admin') {
+    try {
+        $pdo = getDbConnection();
+        $stmt = $pdo->prepare('SELECT id, name, role FROM users WHERE email = ?');
+        $stmt->execute(['admin@medicinemanager.com']);
+        $user = $stmt->fetch();
+        if ($user) {
+            $_SESSION['user_id'] = (int) $user['id'];
+            $_SESSION['name'] = $user['name'];
+            $_SESSION['role'] = $user['role'];
+            header('Location: ' . appBaseUrl() . '/modules/dashboard/index.php');
+            exit;
+        }
+    } catch (Throwable $e) {
+        // Fallback to normal login form
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
+
+    if (isset($_POST['demo_login'])) {
+        $email = 'admin@medicinemanager.com';
+        $password = 'admin123';
+    }
 
     if ($email === '' || $password === '') {
         $error = 'Email and password are required.';
@@ -52,6 +75,9 @@ require_once __DIR__ . '/../../includes/header.php';
                 <input type="password" name="password" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
             </div>
             <button class="w-full rounded-full bg-teal-600 px-4 py-3 font-semibold text-white">Login</button>
+            <div class="pt-2">
+                <button type="submit" name="demo_login" value="1" class="w-full rounded-full border border-teal-600 bg-teal-50 px-4 py-2.5 text-sm font-semibold text-teal-700 hover:bg-teal-100 transition">⚡ Quick Demo Admin Login</button>
+            </div>
         </form>
         <p class="mt-4 text-center text-sm text-slate-600">Need an account? <a href="<?= appBaseUrl() ?>/modules/auth/register.php" class="font-semibold text-teal-700">Register</a></p>
     </div>

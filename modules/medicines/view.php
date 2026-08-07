@@ -5,6 +5,19 @@ require_once __DIR__ . '/medicine_db.php';
 requireAuth();
 
 $userId = (int) $_SESSION['user_id'];
+$success = null;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+    if ($action === 'delete') {
+        $deleteId = (int) ($_POST['medicine_id'] ?? 0);
+        if ($deleteId > 0) {
+            deleteMedicine($deleteId, $userId);
+            $success = 'Medicine deleted successfully.';
+        }
+    }
+}
+
 $medicines = getAllMedicines($userId);
 
 $totalCount = count($medicines);
@@ -34,6 +47,10 @@ require_once __DIR__ . '/../../includes/header.php';
             <section class="card-sheen rounded-3xl p-6">
                 <h1 class="text-2xl font-semibold text-slate-900">Medicine inventory</h1>
                 <p class="mt-2 text-sm text-slate-600">Track current stock, expiry dates, and instructions for every saved medicine.</p>
+
+                <?php if ($success !== null): ?>
+                    <div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"><?= htmlspecialchars($success) ?></div>
+                <?php endif; ?>
 
                 <div class="mt-6 grid gap-4 md:grid-cols-3">
                     <div class="rounded-2xl border border-slate-200 bg-white p-5">
@@ -117,8 +134,12 @@ require_once __DIR__ . '/../../includes/header.php';
                                         </td>
                                         <td class="px-3 py-4">
                                             <div class="flex flex-wrap gap-2">
-                                                <button type="button" disabled class="rounded-full border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 opacity-50" title="Edit — coming soon">Edit</button>
-                                                <button type="button" disabled class="rounded-full border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 opacity-50" title="Delete — coming soon">Delete</button>
+                                                <a href="<?= appBaseUrl() ?>/modules/medicines/edit.php?id=<?= (int) $medicine['id'] ?>" class="rounded-full border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">Edit</a>
+                                                <form method="post" action="<?= appBaseUrl() ?>/modules/medicines/view.php" onsubmit="return confirm('Are you sure you want to delete this medicine?');" class="inline">
+                                                    <input type="hidden" name="action" value="delete">
+                                                    <input type="hidden" name="medicine_id" value="<?= (int) $medicine['id'] ?>">
+                                                    <button type="submit" class="rounded-full border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50">Delete</button>
+                                                </form>
                                             </div>
                                         </td>
                                     </tr>

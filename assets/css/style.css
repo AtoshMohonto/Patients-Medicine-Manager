@@ -15,3 +15,27 @@ body {
 .med-pill {
   border-left: 4px solid #0f766e;
 }
+
+.alert-warning {
+  background-color: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #92400e;
+}
+
+@media print {
+  body {
+    background: #fff !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .card-sheen,
+  .rounded-3xl,
+  .rounded-2xl,
+  .rounded-xl {
+    box-shadow: none !important;
+    border-color: #d1d5db !important;
+  }
+}

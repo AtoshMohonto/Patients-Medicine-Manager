@@ -7,15 +7,20 @@ require_once dirname(__DIR__) . '/config/database.php';
 
 function appBaseUrl(): string
 {
-    $docRoot = $_SERVER['DOCUMENT_ROOT'] ?? '';
-    $scriptName = $_SERVER['SCRIPT_NAME'] ?? '/';
+    $docRoot = str_replace('\\', '/', $_SERVER['DOCUMENT_ROOT'] ?? '');
+    $scriptName = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '/');
 
-    $path = dirname($scriptName);
+    $path = str_replace('\\', '/', dirname($scriptName));
     while ($path !== '/' && $path !== '.' && $path !== '') {
-        if (file_exists($docRoot . str_replace('/', DIRECTORY_SEPARATOR, $path) . '/config/database.php')) {
+        $checkPath = rtrim($docRoot, '/') . '/' . ltrim($path, '/') . '/config/database.php';
+        if (file_exists($checkPath)) {
             return $path;
         }
-        $path = dirname($path);
+        $parent = str_replace('\\', '/', dirname($path));
+        if ($parent === $path) {
+            break;
+        }
+        $path = $parent;
     }
 
     return '';

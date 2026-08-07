@@ -6,6 +6,8 @@ $isDashboard = $active === 'index.php' && strpos($requestUri, '/dashboard/') !==
 $isPrescriptions = strpos($requestUri, '/prescriptions/') !== false;
 $isMedicines = strpos($requestUri, '/medicines/') !== false;
 $isFamily = strpos($requestUri, '/family/') !== false;
+$isDoctors = strpos($requestUri, '/doctors/') !== false;
+$isTests = strpos($requestUri, '/tests/') !== false;
 ?>
 <aside class="w-72 shrink-0 border-r border-slate-200 bg-slate-900 text-slate-100">
     <div class="p-6 border-b border-slate-800">
@@ -28,6 +30,14 @@ $isFamily = strpos($requestUri, '/family/') !== false;
         <a href="<?= $base ?>/modules/family/manage.php" class="flex items-center gap-3 rounded-xl px-4 py-3 <?= $isFamily ? 'bg-teal-600' : 'hover:bg-slate-800' ?>">
             <span>👨‍👩‍👧</span>
             <span>Family Hub</span>
+        </a>
+        <a href="<?= $base ?>/modules/doctors/manage.php" class="flex items-center gap-3 rounded-xl px-4 py-3 <?= $isDoctors ? 'bg-teal-600' : 'hover:bg-slate-800' ?>">
+            <span>🧑‍⚕️</span>
+            <span>Doctors</span>
+        </a>
+        <a href="<?= $base ?>/modules/tests/print_report.php" class="flex items-center gap-3 rounded-xl px-4 py-3 <?= $isTests ? 'bg-teal-600' : 'hover:bg-slate-800' ?>">
+            <span>📋</span>
+            <span>Test Reports</span>
         </a>
         <?php if (($_SESSION['role'] ?? '') === 'admin'): ?>
             <a href="<?= $base ?>/admin/index.php" class="flex items-center gap-3 rounded-xl px-4 py-3 hover:bg-slate-800">

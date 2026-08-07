@@ -1,5 +1,6 @@
 <?php
-$databaseHost = getenv('DB_HOST') ?: 'localhost';
+$databaseHost = getenv('DB_HOST') ?: '127.0.0.1';
+$databasePort = getenv('DB_PORT') ?: '3306';
 $databaseName = getenv('DB_NAME') ?: 'medicine_manager';
 $databaseUser = getenv('DB_USER') ?: 'root';
 $databasePass = getenv('DB_PASS') ?: '';
@@ -12,19 +13,41 @@ function getDbConnection(): PDO
         return $pdo;
     }
 
-    global $databaseHost, $databaseName, $databaseUser, $databasePass;
+    global $databaseHost, $databasePort, $databaseName, $databaseUser, $databasePass;
+
+    $dsnCandidates = [
+        "mysql:host={$databaseHost};port={$databasePort};charset=utf8mb4",
+    ];
+
+    if ($databaseHost === '127.0.0.1' || $databaseHost === 'localhost') {
+        $dsnCandidates[] = "mysql:host=localhost;port={$databasePort};charset=utf8mb4";
+        $dsnCandidates[] = "mysql:host=127.0.0.1;port={$databasePort};charset=utf8mb4";
+    }
+
+    $lastException = null;
+
+    foreach ($dsnCandidates as $dsn) {
+        try {
+            $pdo = new PDO(
+                $dsn,
+                $databaseUser,
+                $databasePass,
+                [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                ]
+            );
+            break;
+        } catch (PDOException $exception) {
+            $lastException = $exception;
+        }
+    }
+
+    if (!($pdo instanceof PDO)) {
+        throw new RuntimeException('Database connection failed: ' . $lastException->getMessage());
+    }
 
     try {
-        $pdo = new PDO(
-            "mysql:host={$databaseHost};charset=utf8mb4",
-            $databaseUser,
-            $databasePass,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            ]
-        );
-
         $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$databaseName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         $pdo->exec("USE `{$databaseName}`");
 
@@ -41,6 +64,21 @@ function getDbConnection(): PDO
                     // Already exists, continue
                 }
             }
+        }
+
+        try {
+            $pdo->exec("ALTER TABLE doctors ADD COLUMN notes TEXT NULL");
+        } catch (Throwable $e) {
+            // Column already exists or error
+        }
+
+        try {
+            $pdo->exec("ALTER TABLE prescriptions MODIFY doctor_name VARCHAR(100) NULL");
+            $pdo->exec("ALTER TABLE prescriptions MODIFY medication_name VARCHAR(150) NULL");
+            $pdo->exec("ALTER TABLE prescriptions MODIFY dosage VARCHAR(100) NULL");
+            $pdo->exec("ALTER TABLE prescriptions MODIFY frequency VARCHAR(100) NULL");
+        } catch (Throwable $e) {
+            // Already modified or error
         }
     } catch (PDOException $exception) {
         throw new RuntimeException('Database connection failed: ' . $exception->getMessage());
