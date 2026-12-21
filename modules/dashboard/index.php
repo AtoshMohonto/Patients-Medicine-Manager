@@ -4,16 +4,25 @@ requireAuth();
 
 $pdo = getDbConnection();
 $userId = (int) $_SESSION['user_id'];
+$todayStr = date('Y-m-d');
+$today = new DateTimeImmutable('today');
 
-$stmt = $pdo->prepare('SELECT id, name FROM family_members WHERE user_id = ? ORDER BY name');
+// Load family members
+$stmt = $pdo->prepare('SELECT id, name, relationship FROM family_members WHERE user_id = ? ORDER BY name');
 $stmt->execute([$userId]);
 $familyMembers = $stmt->fetchAll();
 
-$today = new DateTime('today');
-$prescriptionItems = [];
+// Optional family member filter
+$filterMember = isset($_GET['member']) ? trim((string) $_GET['member']) : 'all';
 
+// Load prescription items
 $stmt = $pdo->prepare(
-    'SELECT pi.id, pi.medicine_name, pi.form_type, pi.morning_dose, pi.noon_dose, pi.night_dose, pi.timing, pi.duration_days, pi.start_date, pi.is_antibiotic, pi.notes, p.doctor_name, f.name AS family_member_name
+    'SELECT pi.id, pi.prescription_id, pi.family_member_id, pi.inventory_medicine_id, pi.medicine_name, pi.form_type,
+            pi.morning_dose, pi.noon_dose, pi.night_dose, pi.timing, pi.duration_days,
+            pi.duration_value, pi.duration_unit, pi.is_lifetime,
+            pi.start_date, pi.tracking_start_date, pi.eye_target, pi.is_antibiotic, pi.notes,
+            p.doctor_name, p.file_path, p.file_type,
+            f.name AS family_member_name
      FROM prescription_items pi
      LEFT JOIN prescriptions p ON p.id = pi.prescription_id
      LEFT JOIN family_members f ON f.id = pi.family_member_id
@@ -23,160 +32,701 @@ $stmt = $pdo->prepare(
 $stmt->execute([$userId]);
 $prescriptionItems = $stmt->fetchAll();
 
-$timeTabs = [
-    'Morning' => [],
-    'Noon' => [],
-    'Night' => [],
+// Preload user inventory medicines for live shared stock & eye-drop open-date badges
+$stmt = $pdo->prepare('SELECT id, medicine_name, stock_quantity, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, form_type FROM medicines WHERE user_id = ?');
+$stmt->execute([$userId]);
+$invById = [];
+$allInvMeds = $stmt->fetchAll();
+foreach ($allInvMeds as $im) {
+    $invById[(int) $im['id']] = $im;
+}
+
+function matchInventoryForItem(array $item, array $invById, array $allInvMeds): ?array
+{
+    if (!empty($item['inventory_medicine_id']) && isset($invById[(int) $item['inventory_medicine_id']])) {
+        return $invById[(int) $item['inventory_medicine_id']];
+    }
+    $clean = mb_strtolower(trim((string) $item['medicine_name']));
+    $best = null;
+    $bestScore = -1;
+    foreach ($allInvMeds as $m) {
+        $mn = mb_strtolower(trim((string) $m['medicine_name']));
+        if ($mn === '' || ($clean !== $mn && !str_starts_with($clean, $mn . ' '))) {
+            continue;
+        }
+        $score = (!empty($m['is_shared']) ? 10 : 0) + ((($m['family_member_id'] ?? null) == ($item['family_member_id'] ?? null)) ? 5 : 0) + (!empty($m['deduct_on_take']) ? 2 : 0);
+        if ($score > $bestScore) {
+            $bestScore = $score;
+            $best = $m;
+        }
+    }
+    return $best;
+}
+
+// Load today's taken statuses from daily_medications
+$takenMap = [];
+$stmt = $pdo->prepare(
+    'SELECT family_member_id, medication_name, dose_period, status
+     FROM daily_medications
+     WHERE user_id = ? AND medication_date = ?'
+);
+$stmt->execute([$userId, $todayStr]);
+foreach ($stmt->fetchAll() as $row) {
+    $key = ((int) ($row['family_member_id'] ?? 0)) . '|' . $row['medication_name'] . '|' . $row['dose_period'];
+    $takenMap[$key] = $row['status'];
+}
+
+// Low stock count for compact alert pill
+$stmt = $pdo->prepare('SELECT COUNT(*) FROM medicines WHERE user_id = ? AND stock_quantity < 10');
+$stmt->execute([$userId]);
+$lowStockCount = (int) $stmt->fetchColumn();
+
+// Upcoming buy/injection reminders (next 7 days or overdue)
+$upcomingReminders = [];
+try {
+    $soonDate = $today->modify('+7 days')->format('Y-m-d');
+    $remStmt = $pdo->prepare(
+        'SELECT id, medicine_name, reminder_type, buy_quantity, due_date, preferred_shop
+         FROM medicine_reminders
+         WHERE user_id = ? AND status = "pending" AND due_date <= ?
+         ORDER BY due_date ASC LIMIT 4'
+    );
+    $remStmt->execute([$userId, $soonDate]);
+    $upcomingReminders = $remStmt->fetchAll();
+} catch (Throwable $ignore) {
+    $upcomingReminders = [];
+}
+
+$periodMeta = [
+    'morning' => ['label' => 'Morning', 'icon' => 'sunrise', 'field' => 'morning_dose'],
+    'afternoon' => ['label' => 'Noon', 'icon' => 'sun', 'field' => 'noon_dose'],
+    'evening' => ['label' => 'Night', 'icon' => 'moon', 'field' => 'night_dose'],
+];
+
+$schedule = [
+    'morning' => [],
+    'afternoon' => [],
+    'evening' => [],
 ];
 $antibioticHistory = [];
+$completedItems = [];
+$totalDosesToday = 0;
+$takenDosesToday = 0;
+$endingSoonCount = 0;
 
-foreach ($prescriptionItems as &$item) {
-    $startDate = new DateTime($item['start_date']);
-    $elapsedDays = max(0, (int) $startDate->diff($today)->format('%r%a'));
-    $daysLeft = max(0, (int) $item['duration_days'] - $elapsedDays);
-    $item['days_left'] = $daysLeft;
+foreach ($prescriptionItems as $item) {
+    // Filter by family member if selected
+    if ($filterMember === 'self' && $item['family_member_id'] !== null) {
+        continue;
+    }
+    if ($filterMember !== 'all' && $filterMember !== 'self' && (int) $item['family_member_id'] !== (int) $filterMember) {
+        continue;
+    }
+
+    $dur = computeCourseDuration($item, $today);
+    $item['duration_info'] = $dur;
+    $item['days_left'] = $dur['days_left'];
+    $item['is_lifetime'] = $dur['is_lifetime'];
+    $item['is_future'] = $dur['is_future'];
+    $item['is_completed'] = $dur['is_completed'];
 
     if (!empty($item['is_antibiotic'])) {
         $antibioticHistory[] = $item;
     }
 
-    if (!empty($item['morning_dose']) && $item['morning_dose'] !== '0') {
-        $timeTabs['Morning'][] = $item;
+    if ($item['is_completed']) {
+        $completedItems[] = $item;
+        continue;
     }
 
-    if (!empty($item['noon_dose']) && $item['noon_dose'] !== '0') {
-        $timeTabs['Noon'][] = $item;
+    if ($dur['is_ending_soon']) {
+        $endingSoonCount++;
     }
 
-    if (!empty($item['night_dose']) && $item['night_dose'] !== '0') {
-        $timeTabs['Night'][] = $item;
+    if ($item['is_future']) {
+        continue;
     }
-}
-unset($item);
 
-$groupedTabs = [];
-foreach ($timeTabs as $label => $items) {
-    $groupedTabs[$label] = [
-        'Before Meal' => [],
-        'After Meal' => [],
-        'Any Time' => [],
-    ];
-
-    foreach ($items as $item) {
-        $timing = $item['timing'] ?: 'Any Time';
-        if (!isset($groupedTabs[$label][$timing])) {
-            $groupedTabs[$label][$timing] = [];
+    foreach ($periodMeta as $periodKey => $meta) {
+        $doseVal = trim((string) ($item[$meta['field']] ?? '0'));
+        if ($doseVal === '' || $doseVal === '0') {
+            continue;
         }
-        $groupedTabs[$label][$timing][] = $item;
+        $lookupKey = ((int) ($item['family_member_id'] ?? 0)) . '|' . $item['medicine_name'] . '|' . $periodKey;
+        $isTaken = ($takenMap[$lookupKey] ?? 'pending') === 'taken';
+        $totalDosesToday++;
+        if ($isTaken) {
+            $takenDosesToday++;
+        }
+
+        $schedule[$periodKey][] = [
+            'item' => $item,
+            'inv' => matchInventoryForItem($item, $invById, $allInvMeds),
+            'period' => $periodKey,
+            'period_label' => $meta['label'],
+            'dose_label' => $doseVal,
+            'taken' => $isTaken,
+        ];
     }
 }
 
+$progressPct = $totalDosesToday > 0 ? (int) round(($takenDosesToday / $totalDosesToday) * 100) : 0;
+$ringRadius = 30;
+$ringCircumference = round(2 * M_PI * $ringRadius, 2);
+$ringOffset = round($ringCircumference * (1 - ($progressPct / 100)), 2);
+
+$hour = (int) date('G');
+$greeting = $hour < 12 ? 'Good morning' : ($hour < 17 ? 'Good afternoon' : 'Good evening');
+$firstName = explode(' ', trim((string) ($_SESSION['name'] ?? 'Patient')))[0];
+
+$pageTitle = 'Today';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
-<div class="flex-1 flex bg-slate-50">
+<div class="flex-1 flex">
     <?php require_once __DIR__ . '/../../includes/sidebar.php'; ?>
-    <main class="flex-1 p-6 lg:p-10">
-        <div class="max-w-6xl mx-auto space-y-6">
-            <section class="rounded-3xl bg-gradient-to-br from-teal-600 to-cyan-700 p-8 text-white shadow-xl">
-                <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-                    <div>
-                        <p class="text-sm uppercase tracking-[0.3em] text-teal-100">Daily care plan</p>
-                        <h1 class="mt-2 text-3xl font-semibold">Medicine tracker for today</h1>
-                        <p class="mt-3 max-w-2xl text-sm text-teal-50">The dashboard now tracks duration from the prescription start date and highlights medicines that need attention soon.</p>
+    <main class="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 mobile-nav-spacer">
+        <div class="max-w-5xl mx-auto space-y-5 sm:space-y-6">
+
+            <!-- Watch-Style Today Progress Hero -->
+            <section class="rounded-3xl bg-gradient-to-br from-teal-700 via-teal-800 to-slate-900 p-5 sm:p-7 text-white shadow-sm">
+                <div class="flex items-center justify-between gap-4">
+                    <div class="min-w-0">
+                        <p class="text-xs font-medium text-teal-200"><?= e(date('l, F j')) ?></p>
+                        <h1 class="mt-1 text-xl sm:text-2xl font-bold tracking-tight truncate"><?= e($greeting) ?>, <?= e($firstName) ?></h1>
+                        <p class="mt-1.5 text-sm text-teal-100 tabular-nums" id="dose-summary-text">
+                            <?php if ($totalDosesToday === 0): ?>
+                                No doses scheduled for today
+                            <?php elseif ($takenDosesToday === $totalDosesToday): ?>
+                                All <?= $totalDosesToday ?> dose<?= $totalDosesToday === 1 ? '' : 's' ?> completed today
+                            <?php else: ?>
+                                <?= $takenDosesToday ?> of <?= $totalDosesToday ?> dose<?= $totalDosesToday === 1 ? '' : 's' ?> taken today
+                            <?php endif; ?>
+                        </p>
                     </div>
-                    <div class="rounded-2xl bg-white/20 px-4 py-3 backdrop-blur">
-                        <p class="text-sm text-teal-50">Today</p>
-                        <p class="text-xl font-semibold"><?= date('F j, Y') ?></p>
+
+                    <!-- Circular Progress Ring -->
+                    <div class="relative h-20 w-20 shrink-0 flex items-center justify-center" aria-label="Daily medication progress">
+                        <svg class="h-20 w-20 -rotate-90" viewBox="0 0 76 76">
+                            <circle class="progress-ring-track" cx="38" cy="38" r="<?= $ringRadius ?>" fill="none" stroke-width="7"/>
+                            <circle id="dose-progress-ring"
+                                    class="progress-ring-value"
+                                    cx="38" cy="38" r="<?= $ringRadius ?>"
+                                    fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"
+                                    stroke-dasharray="<?= $ringCircumference ?>"
+                                    stroke-dashoffset="<?= $ringOffset ?>"
+                                    data-circumference="<?= $ringCircumference ?>"/>
+                        </svg>
+                        <span id="dose-progress-pct" class="absolute text-base font-bold tabular-nums"><?= $progressPct ?>%</span>
+                    </div>
+                </div>
+
+                <!-- Compact Glance Stats -->
+                <div class="mt-5 grid grid-cols-3 gap-2.5 sm:gap-3 pt-4 border-t border-white/15">
+                    <div class="rounded-2xl bg-white/10 px-3 py-2.5 backdrop-blur-sm">
+                        <p class="text-[11px] font-medium text-teal-100">Remaining</p>
+                        <p id="dose-remaining-count" class="mt-0.5 text-lg font-bold tabular-nums"><?= max(0, $totalDosesToday - $takenDosesToday) ?></p>
+                    </div>
+                    <a href="<?= e(appUrl('modules/medicines/view.php')) ?>" class="rounded-2xl bg-white/10 hover:bg-white/15 px-3 py-2.5 backdrop-blur-sm transition">
+                        <p class="text-[11px] font-medium text-teal-100">Low Stock</p>
+                        <p class="mt-0.5 text-lg font-bold tabular-nums <?= $lowStockCount > 0 ? 'text-amber-300' : '' ?>"><?= $lowStockCount ?></p>
+                    </a>
+                    <div class="rounded-2xl bg-white/10 px-3 py-2.5 backdrop-blur-sm">
+                        <p class="text-[11px] font-medium text-teal-100">Ending Soon</p>
+                        <p class="mt-0.5 text-lg font-bold tabular-nums <?= $endingSoonCount > 0 ? 'text-amber-300' : '' ?>"><?= $endingSoonCount ?></p>
                     </div>
                 </div>
             </section>
 
-            <section class="card-sheen rounded-3xl p-6">
-                <div class="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-                    <div>
-                        <h2 class="text-xl font-semibold text-slate-900">Treatment timeline</h2>
-                        <p class="text-sm text-slate-600">Medicine groups are organized by morning, noon, and night schedules and split by meal timing.</p>
+            <?php if (!empty($upcomingReminders)): ?>
+                <section class="app-card rounded-3xl p-4 sm:p-5 border-amber-200/80 bg-amber-50/40">
+                    <div class="flex items-center justify-between mb-3">
+                        <div class="flex items-center gap-2">
+                            <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                                <?= icon('bell', 'w-4 h-4') ?>
+                            </span>
+                            <h2 class="text-sm font-bold text-slate-900">Upcoming Refills &amp; Injections</h2>
+                        </div>
+                        <a href="<?= e(appUrl('modules/reminders/index.php')) ?>" class="text-xs font-semibold text-teal-800 hover:underline">View all</a>
                     </div>
-                    <a href="<?= appBaseUrl() ?>/modules/prescriptions/add.php" class="rounded-full bg-teal-600 px-4 py-2 text-sm font-semibold text-white">Add prescription</a>
-                </div>
-
-                <?php if (empty($prescriptionItems)): ?>
-                    <div class="mt-6 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-sm text-slate-600">
-                        No medicines have been added yet. Create a prescription to start tracking treatment duration.
-                    </div>
-                <?php else: ?>
-                    <div class="mt-6 grid gap-4 lg:grid-cols-3">
-                        <?php foreach ($groupedTabs as $label => $grouped): ?>
-                            <div class="rounded-2xl border border-slate-200 bg-white p-4">
-                                <h3 class="text-lg font-semibold text-slate-800"><?= htmlspecialchars($label) ?></h3>
-                                <?php foreach (['Before Meal', 'After Meal', 'Any Time'] as $groupLabel): ?>
-                                    <?php if (!empty($grouped[$groupLabel])): ?>
-                                        <div class="mt-4">
-                                            <p class="text-xs font-semibold uppercase tracking-[0.25em] text-slate-500"><?= htmlspecialchars($groupLabel) ?></p>
-                                            <div class="mt-2 space-y-2">
-                                                <?php foreach ($grouped[$groupLabel] as $item): ?>
-                                                    <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                                                        <div class="flex items-start justify-between gap-2">
-                                                            <div>
-                                                                <p class="font-semibold text-slate-800"><?= htmlspecialchars($item['medicine_name']) ?></p>
-                                                                <p class="text-sm text-slate-600"><?= htmlspecialchars($item['form_type']) ?> • <?= htmlspecialchars($item['family_member_name'] ?: 'Self') ?></p>
-                                                            </div>
-                                                            <?php if ((int) $item['days_left'] <= 2): ?>
-                                                                <span class="alert-warning rounded-full px-2.5 py-1 text-xs font-semibold">Only <?= (int) $item['days_left'] ?> day<?= (int) $item['days_left'] === 1 ? '' : 's' ?> left</span>
-                                                            <?php else: ?>
-                                                                <span class="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-slate-600"><?= (int) $item['days_left'] ?> days left</span>
-                                                            <?php endif; ?>
-                                                        </div>
-                                                    </div>
-                                                <?php endforeach; ?>
-                                            </div>
-                                        </div>
-                                    <?php endif; ?>
-                                <?php endforeach; ?>
-                            </div>
+                    <div class="grid gap-2 sm:grid-cols-2">
+                        <?php foreach ($upcomingReminders as $rem):
+                            $isOverdue = $rem['due_date'] < $todayStr;
+                            ?>
+                            <a href="<?= e(appUrl('modules/reminders/index.php')) ?>" class="flex items-center justify-between gap-3 rounded-2xl border <?= $isOverdue ? 'border-rose-200 bg-rose-50/60' : 'border-amber-200/70 bg-white' ?> p-3 hover:border-teal-300 transition">
+                                <div class="min-w-0">
+                                    <p class="text-sm font-semibold text-slate-900 truncate"><?= e($rem['medicine_name']) ?></p>
+                                    <p class="text-xs text-slate-500 truncate">Buy: <?= e($rem['buy_quantity']) ?><?= !empty($rem['preferred_shop']) ? ' · ' . e($rem['preferred_shop']) : '' ?></p>
+                                </div>
+                                <span class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums <?= $isOverdue ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800' ?>">
+                                    <?= $isOverdue ? 'Overdue' : e($rem['due_date']) ?>
+                                </span>
+                            </a>
                         <?php endforeach; ?>
                     </div>
+                </section>
+            <?php endif; ?>
+
+            <!-- Filter Bar: Period Pills + Family Selector -->
+            <section class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" role="tablist" aria-label="Time of day">
+                    <button type="button" data-period-tab="all" class="period-tab shrink-0 inline-flex items-center gap-1.5 rounded-full bg-slate-900 text-white px-4 py-2 text-xs font-semibold min-h-[40px] transition cursor-pointer">
+                        <span>All</span>
+                        <span class="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] tabular-nums"><?= $totalDosesToday ?></span>
+                    </button>
+                    <?php foreach ($periodMeta as $key => $meta): ?>
+                        <button type="button" data-period-tab="<?= e($key) ?>" class="period-tab shrink-0 inline-flex items-center gap-1.5 rounded-full bg-white border border-slate-200 text-slate-600 px-4 py-2 text-xs font-semibold min-h-[40px] hover:border-slate-300 transition cursor-pointer">
+                            <?= icon($meta['icon'], 'w-3.5 h-3.5') ?>
+                            <span><?= e($meta['label']) ?></span>
+                            <span class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 tabular-nums"><?= count($schedule[$key]) ?></span>
+                        </button>
+                    <?php endforeach; ?>
+                </div>
+
+                <?php if (!empty($familyMembers)): ?>
+                    <form method="get" action="<?= e(appUrl('modules/dashboard/index.php')) ?>" class="shrink-0">
+                        <label for="member-filter" class="sr-only">Filter by family member</label>
+                        <select id="member-filter" name="member" onchange="this.form.submit()" class="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 min-h-[40px] focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600">
+                            <option value="all" <?= $filterMember === 'all' ? 'selected' : '' ?>>Everyone</option>
+                            <option value="self" <?= $filterMember === 'self' ? 'selected' : '' ?>>Myself</option>
+                            <?php foreach ($familyMembers as $m): ?>
+                                <option value="<?= (int) $m['id'] ?>" <?= (string) $m['id'] === $filterMember ? 'selected' : '' ?>><?= e($m['name']) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </form>
                 <?php endif; ?>
             </section>
 
-            <section class="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-                <div class="card-sheen rounded-3xl p-6">
-                    <h2 class="text-xl font-semibold text-slate-900">Antibiotic history</h2>
-                    <?php if (empty($antibioticHistory)): ?>
-                        <p class="mt-3 text-sm text-slate-600">No antibiotic medicines have been logged yet.</p>
-                    <?php else: ?>
-                        <div class="mt-4 space-y-3">
-                            <?php foreach ($antibioticHistory as $item): ?>
-                                <div class="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                                    <div class="flex items-center justify-between gap-3">
-                                        <div>
-                                            <p class="font-semibold text-slate-800"><?= htmlspecialchars($item['medicine_name']) ?></p>
-                                            <p class="text-sm text-slate-600">Started on <?= htmlspecialchars($item['start_date']) ?> • <?= htmlspecialchars($item['doctor_name'] ?: 'Doctor not listed') ?></p>
-                                        </div>
-                                        <span class="rounded-full bg-white px-3 py-1 text-sm font-medium text-amber-700">Antibiotic</span>
+            <!-- Today's Dose Checklist -->
+            <?php if ($totalDosesToday === 0): ?>
+                <section class="app-card rounded-3xl p-8 sm:p-10 text-center">
+                    <span class="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-50 text-teal-700">
+                        <?= icon('pill', 'w-6 h-6') ?>
+                    </span>
+                    <h2 class="mt-4 text-base font-bold text-slate-900">Your schedule is clear</h2>
+                    <p class="mt-1.5 text-sm text-slate-500 max-w-sm mx-auto">Add a prescription with morning, noon, or night doses to start tracking your daily intake.</p>
+                    <a href="<?= e(appUrl('modules/prescriptions/add.php')) ?>" class="btn-primary mt-5">
+                        <?= icon('plus', 'w-4 h-4') ?>
+                        <span>Add Prescription</span>
+                    </a>
+                </section>
+            <?php else: ?>
+                <div class="space-y-4">
+                    <?php foreach ($periodMeta as $periodKey => $meta): ?>
+                        <?php if (empty($schedule[$periodKey])) continue; ?>
+                        <section class="dose-group app-card rounded-3xl p-4 sm:p-5" data-period-section="<?= e($periodKey) ?>">
+                            <div class="flex items-center justify-between mb-3 px-1">
+                                <div class="flex items-center gap-2">
+                                    <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+                                        <?= icon($meta['icon'], 'w-4 h-4') ?>
+                                    </span>
+                                    <h2 class="text-sm font-bold text-slate-900"><?= e($meta['label']) ?></h2>
+                                </div>
+                                <span class="text-xs font-medium text-slate-500 tabular-nums"><?= count($schedule[$periodKey]) ?> item<?= count($schedule[$periodKey]) === 1 ? '' : 's' ?></span>
+                            </div>
+
+                            <div class="space-y-2.5">
+                                <?php
+                                $dropsInPeriod = 0;
+                                foreach ($schedule[$periodKey] as $enCheck) {
+                                    if (($enCheck['item']['form_type'] ?? '') === 'Drops') $dropsInPeriod++;
+                                }
+                                if ($dropsInPeriod >= 2): ?>
+                                    <div class="flex items-center gap-2 rounded-2xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs font-medium text-sky-900">
+                                        <?= icon('droplet', 'w-4 h-4 text-sky-700 shrink-0') ?>
+                                        <span>Wait at least <strong>5 minutes</strong> between different eye drops.</span>
                                     </div>
+                                <?php endif; ?>
+
+                                <?php foreach ($schedule[$periodKey] as $entry):
+                                    $item = $entry['item'];
+                                    $inv = $entry['inv'] ?? null;
+                                    $isTaken = $entry['taken'];
+                                    $durInfo = $item['duration_info'];
+                                    $eyeSide = eyeTargetLabel($item['eye_target'] ?? ($inv['eye_target'] ?? null));
+                                    $openStatus = $inv ? computeOpenedStatus($inv) : null;
+                                    $priorStarted = !empty($item['tracking_start_date']) && $item['start_date'] < $item['tracking_start_date'];
+                                    $detailPayload = json_encode([
+                                        'name' => (string) $item['medicine_name'],
+                                        'form' => (string) $item['form_type'],
+                                        'dose' => (string) $entry['dose_label'],
+                                        'period' => (string) $entry['period_label'],
+                                        'timing' => (string) ($item['timing'] ?: 'Any Time'),
+                                        'patient' => (string) ($item['family_member_name'] ?: 'Myself'),
+                                        'doctor' => (string) ($item['doctor_name'] ?: 'Not specified'),
+                                        'start_date' => (string) $item['start_date'],
+                                        'duration_label' => $durInfo['is_lifetime'] ? 'Lifetime / Ongoing' : ($durInfo['label'] . ' (' . $durInfo['course_text'] . ')'),
+                                        'is_antibiotic' => !empty($item['is_antibiotic']),
+                                        'notes' => trim(((string) ($item['notes'] ?? '')) . ($eyeSide ? "\nEye: {$eyeSide}" : '') . (($item['form_type'] ?? '') === 'Drops' ? "\nWait 5 minutes between different eye drops." : '')),
+                                        'attachment' => formatAttachmentUrl($item['file_path'] ?? ''),
+                                    ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+                                    ?>
+                                    <article class="dose-card flex items-center gap-3.5 rounded-2xl border p-3.5 sm:p-4 transition <?= $isTaken ? 'border-emerald-200/80 bg-emerald-50/50' : 'border-slate-200/90 bg-slate-50/40' ?>"
+                                             data-taken="<?= $isTaken ? '1' : '0' ?>">
+                                        <button type="button"
+                                                class="dose-check-btn <?= $isTaken ? 'is-taken' : '' ?>"
+                                                aria-label="Mark <?= e($item['medicine_name']) ?> as <?= $isTaken ? 'pending' : 'taken' ?>"
+                                                aria-pressed="<?= $isTaken ? 'true' : 'false' ?>"
+                                                data-med-name="<?= e($item['medicine_name']) ?>"
+                                                data-dose-label="<?= e($entry['dose_label']) ?>"
+                                                data-dose-period="<?= e($periodKey) ?>"
+                                                data-family-id="<?= (int) ($item['family_member_id'] ?? 0) ?>"
+                                                data-inv-id="<?= (int) ($inv['id'] ?? ($item['inventory_medicine_id'] ?? 0)) ?>">
+                                            <?= icon('check', 'w-5 h-5') ?>
+                                        </button>
+
+                                        <button type="button"
+                                                class="min-w-0 flex-1 text-left cursor-pointer group"
+                                                data-view-rx='<?= $detailPayload ?>'>
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                <p class="dose-title text-[15px] font-semibold truncate <?= $isTaken ? 'text-slate-500 line-through' : 'text-slate-900' ?>">
+                                                    <?= e($item['medicine_name']) ?>
+                                                </p>
+                                                <?php if (!empty($item['is_antibiotic'])): ?>
+                                                    <span class="shrink-0 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">Antibiotic</span>
+                                                <?php endif; ?>
+                                                <?php if ($eyeSide !== ''): ?>
+                                                    <span class="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[10px] font-semibold"><?= e($eyeSide) ?></span>
+                                                <?php endif; ?>
+                                                <?php if ($inv && !empty($inv['is_shared'])): ?>
+                                                    <span class="shrink-0 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-2 py-0.5 text-[10px] font-semibold">Shared</span>
+                                                <?php endif; ?>
+                                            </div>
+                                            <p class="mt-0.5 text-xs text-slate-500 truncate">
+                                                <?= e($entry['dose_label']) ?> · <?= e($item['timing'] ?: 'Any Time') ?> · <?= e($item['family_member_name'] ?: 'Myself') ?>
+                                                <?php if ($inv && !empty($inv['deduct_on_take'])): ?>
+                                                    · <span class="dose-stock-chip font-medium <?= (int) $inv['stock_quantity'] < 10 ? 'text-amber-700' : 'text-slate-600' ?>" data-stock-inv="<?= (int) $inv['id'] ?>">Stock <?= (int) $inv['stock_quantity'] ?></span>
+                                                <?php endif; ?>
+                                            </p>
+                                            <?php if ($openStatus !== null && ($openStatus['is_expired'] || $openStatus['is_soon'])): ?>
+                                                <p class="mt-0.5 text-[11px] font-semibold <?= $openStatus['is_expired'] ? 'text-rose-600' : 'text-amber-700' ?>"><?= e($openStatus['label']) ?></p>
+                                            <?php elseif ($priorStarted): ?>
+                                                <p class="mt-0.5 text-[11px] text-slate-400">Started <?= e($item['start_date']) ?> · Tracking since <?= e($item['tracking_start_date']) ?></p>
+                                            <?php endif; ?>
+                                        </button>
+
+                                        <div class="shrink-0 text-right flex flex-col items-end gap-1">
+                                            <?php if ($durInfo['is_lifetime']): ?>
+                                                <span class="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-teal-800">
+                                                    <?= icon('infinity', 'w-3 h-3') ?> Lifetime
+                                                </span>
+                                            <?php elseif ($durInfo['is_ending_soon']): ?>
+                                                <span class="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
+                                                    <?= e($durInfo['label']) ?>
+                                                </span>
+                                            <?php else: ?>
+                                                <span class="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+                                                    <?= e($durInfo['label']) ?>
+                                                </span>
+                                            <?php endif; ?>
+                                            <span class="dose-status-label text-[11px] font-semibold <?= $isTaken ? 'text-emerald-700' : 'text-slate-400' ?>">
+                                                <?= $isTaken ? 'Taken' : 'Tap to log' ?>
+                                            </span>
+                                        </div>
+                                    </article>
+                                <?php endforeach; ?>
+                            </div>
+                        </section>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
+
+            <!-- Secondary Glance Cards: Antibiotics & Family -->
+            <section class="grid gap-4 sm:gap-5 lg:grid-cols-2">
+                <div class="app-card rounded-3xl p-5">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-sm font-bold text-slate-900">Antibiotic history</h2>
+                        <span class="text-xs font-medium text-slate-400 tabular-nums"><?= count($antibioticHistory) ?></span>
+                    </div>
+                    <?php if (empty($antibioticHistory)): ?>
+                        <p class="text-sm text-slate-500">No antibiotic courses recorded.</p>
+                    <?php else: ?>
+                        <div class="space-y-2.5">
+                            <?php foreach (array_slice($antibioticHistory, 0, 4) as $ab): ?>
+                                <div class="flex items-center justify-between gap-3 rounded-2xl border border-amber-200/70 bg-amber-50/50 p-3.5">
+                                    <div class="min-w-0">
+                                        <p class="text-sm font-semibold text-slate-900 truncate"><?= e($ab['medicine_name']) ?></p>
+                                        <p class="text-xs text-slate-600 truncate">Started <?= e($ab['start_date']) ?> · <?= e($ab['doctor_name'] ?: 'Doctor unlisted') ?></p>
+                                    </div>
+                                    <span class="shrink-0 rounded-full bg-white border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
+                                        <?= (int) $ab['duration_days'] ?>d
+                                    </span>
                                 </div>
                             <?php endforeach; ?>
                         </div>
                     <?php endif; ?>
                 </div>
 
-                <div class="card-sheen rounded-3xl p-6">
-                    <h2 class="text-xl font-semibold text-slate-900">Family members</h2>
-                    <div class="mt-4 space-y-2">
-                        <?php if ($familyMembers): ?>
-                            <?php foreach ($familyMembers as $member): ?>
-                                <div class="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
-                                    <?= htmlspecialchars($member['name']) ?>
-                                </div>
-                            <?php endforeach; ?>
-                        <?php else: ?>
-                            <p class="text-sm text-slate-500">No family members added yet.</p>
-                        <?php endif; ?>
+                <div class="app-card rounded-3xl p-5">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-sm font-bold text-slate-900">Family profiles</h2>
+                        <a href="<?= e(appUrl('modules/family/manage.php')) ?>" class="text-xs font-semibold text-teal-700 hover:underline">Manage</a>
                     </div>
+                    <?php if (empty($familyMembers)): ?>
+                        <p class="text-sm text-slate-500">No dependents added yet. Add family members to track their doses separately.</p>
+                    <?php else: ?>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <?php foreach ($familyMembers as $fm): ?>
+                                <a href="<?= e(appUrl('modules/dashboard/index.php?member=' . (int) $fm['id'])) ?>" class="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-3 hover:border-teal-200 hover:bg-teal-50/50 transition">
+                                    <span class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-white border border-slate-200 text-xs font-bold text-teal-800 shrink-0">
+                                        <?= e(mb_strtoupper(mb_substr((string) $fm['name'], 0, 1))) ?>
+                                    </span>
+                                    <div class="min-w-0">
+                                        <p class="text-sm font-semibold text-slate-900 truncate"><?= e($fm['name']) ?></p>
+                                        <p class="text-xs text-slate-500 truncate"><?= e($fm['relationship']) ?></p>
+                                    </div>
+                                </a>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
                 </div>
             </section>
+
+            <?php if (!empty($completedItems)): ?>
+                <details class="app-card rounded-3xl p-5 group">
+                    <summary class="flex items-center justify-between cursor-pointer list-none">
+                        <span class="text-sm font-bold text-slate-700">Completed courses (<?= count($completedItems) ?>)</span>
+                        <span class="text-slate-400 group-open:rotate-90 transition-transform"><?= icon('chevron-right', 'w-4 h-4') ?></span>
+                    </summary>
+                    <div class="mt-3 space-y-2">
+                        <?php foreach ($completedItems as $done): ?>
+                            <div class="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 p-3 text-sm">
+                                <div class="min-w-0">
+                                    <p class="font-medium text-slate-700 truncate"><?= e($done['medicine_name']) ?></p>
+                                    <p class="text-xs text-slate-500"><?= e($done['family_member_name'] ?: 'Myself') ?> · Started <?= e($done['start_date']) ?></p>
+                                </div>
+                                <span class="rounded-full bg-emerald-50 text-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold">Completed</span>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </details>
+            <?php endif; ?>
         </div>
     </main>
 </div>
+
+<!-- Prescription / Dose Detail Modal -->
+<div id="rx-detail-modal" class="modal-backdrop no-print" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="rx-detail-title">
+    <div class="modal-panel">
+        <div class="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-200 md:hidden"></div>
+        <div class="flex items-start justify-between gap-3 mb-4">
+            <div class="min-w-0">
+                <p id="rx-detail-badge" class="text-[11px] font-semibold uppercase tracking-wider text-teal-700"></p>
+                <h2 id="rx-detail-title" class="text-lg font-bold text-slate-900 truncate"></h2>
+            </div>
+            <button type="button" data-close-modal="rx-detail-modal" class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600 shrink-0" aria-label="Close">
+                <?= icon('x', 'w-4 h-4') ?>
+            </button>
+        </div>
+
+        <dl class="grid grid-cols-2 gap-3 text-sm">
+            <div class="rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">Dose</dt>
+                <dd id="rx-detail-dose" class="mt-0.5 font-semibold text-slate-900"></dd>
+            </div>
+            <div class="rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">Timing</dt>
+                <dd id="rx-detail-timing" class="mt-0.5 font-semibold text-slate-900"></dd>
+            </div>
+            <div class="rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">For</dt>
+                <dd id="rx-detail-patient" class="mt-0.5 font-semibold text-slate-900"></dd>
+            </div>
+            <div class="rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">Course Left</dt>
+                <dd id="rx-detail-left" class="mt-0.5 font-semibold text-slate-900 tabular-nums"></dd>
+            </div>
+            <div class="col-span-2 rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">Prescribing Doctor</dt>
+                <dd id="rx-detail-doctor" class="mt-0.5 font-semibold text-slate-900"></dd>
+            </div>
+        </dl>
+
+        <div id="rx-detail-notes-wrap" class="hidden mt-3 rounded-2xl border border-slate-200 bg-white p-3.5 text-sm text-slate-600">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Notes</p>
+            <p id="rx-detail-notes"></p>
+        </div>
+
+        <div class="mt-5 flex flex-col sm:flex-row gap-2.5">
+            <a id="rx-detail-attachment" href="#" target="_blank" rel="noopener" class="hidden btn-secondary flex-1">
+                <?= icon('paperclip', 'w-4 h-4') ?>
+                <span>View Attachment</span>
+            </a>
+            <button type="button" data-close-modal="rx-detail-modal" class="btn-primary flex-1">Done</button>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var CSRF_TOKEN = <?= json_encode(csrfToken()) ?>;
+  var TOGGLE_URL = <?= json_encode(appUrl('modules/dashboard/toggle_dose.php')) ?>;
+
+  // ── Period Tabs ────────────────────────────────────────────────────────────
+  var tabs = document.querySelectorAll('[data-period-tab]');
+  var sections = document.querySelectorAll('[data-period-section]');
+
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      var target = tab.getAttribute('data-period-tab');
+      tabs.forEach(function (t) {
+        var active = t === tab;
+        t.classList.toggle('bg-slate-900', active);
+        t.classList.toggle('text-white', active);
+        t.classList.toggle('bg-white', !active);
+        t.classList.toggle('text-slate-600', !active);
+        t.classList.toggle('border', !active);
+        t.classList.toggle('border-slate-200', !active);
+      });
+      sections.forEach(function (sec) {
+        var show = target === 'all' || sec.getAttribute('data-period-section') === target;
+        sec.style.display = show ? '' : 'none';
+      });
+    });
+  });
+
+  // ── Update Watch-Style Ring Progress ───────────────────────────────────────
+  function refreshProgressRing() {
+    var cards = document.querySelectorAll('.dose-card');
+    var total = cards.length;
+    var taken = document.querySelectorAll('.dose-card[data-taken="1"]').length;
+    var pct = total > 0 ? Math.round((taken / total) * 100) : 0;
+
+    var ring = document.getElementById('dose-progress-ring');
+    var pctEl = document.getElementById('dose-progress-pct');
+    var summaryEl = document.getElementById('dose-summary-text');
+    var remEl = document.getElementById('dose-remaining-count');
+
+    if (ring) {
+      var circ = parseFloat(ring.getAttribute('data-circumference') || '188.5');
+      ring.setAttribute('stroke-dashoffset', (circ * (1 - pct / 100)).toFixed(2));
+    }
+    if (pctEl) pctEl.textContent = pct + '%';
+    if (remEl) remEl.textContent = String(Math.max(0, total - taken));
+    if (summaryEl) {
+      if (total === 0) summaryEl.textContent = 'No doses scheduled for today';
+      else if (taken === total) summaryEl.textContent = 'All ' + total + ' dose' + (total === 1 ? '' : 's') + ' completed today';
+      else summaryEl.textContent = taken + ' of ' + total + ' dose' + (total === 1 ? '' : 's') + ' taken today';
+    }
+  }
+
+  // ── One-Tap Dose Toggle ────────────────────────────────────────────────────
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('.dose-check-btn');
+    if (!btn || btn.disabled) return;
+
+    var card = btn.closest('.dose-card');
+    var currentlyTaken = card.getAttribute('data-taken') === '1';
+    var nextStatus = currentlyTaken ? 'pending' : 'taken';
+
+    btn.disabled = true;
+    applyCardState(card, btn, nextStatus === 'taken');
+    refreshProgressRing();
+
+    fetch(TOGGLE_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': CSRF_TOKEN
+      },
+      body: JSON.stringify({
+        csrf_token: CSRF_TOKEN,
+        medication_name: btn.getAttribute('data-med-name'),
+        dose_label: btn.getAttribute('data-dose-label') || '1',
+        dose_period: btn.getAttribute('data-dose-period'),
+        family_member_id: parseInt(btn.getAttribute('data-family-id') || '0', 10) || null,
+        inventory_medicine_id: parseInt(btn.getAttribute('data-inv-id') || '0', 10) || null,
+        status: nextStatus
+      })
+    })
+    .then(function (res) { return res.json().then(function (d) { return { ok: res.ok, data: d }; }); })
+    .then(function (result) {
+      if (!result.ok || !result.data.ok) {
+        throw new Error(result.data.error || 'Could not update dose.');
+      }
+      // Update ALL matching stock badges on the page (so Father & Mother see the SAME updated shared stock live!)
+      if (result.data.stock_changed && result.data.inventory_id != null && result.data.new_stock != null) {
+        document.querySelectorAll('[data-stock-inv="' + result.data.inventory_id + '"]').forEach(function (el) {
+          el.textContent = 'Stock ' + result.data.new_stock;
+          el.classList.toggle('text-amber-700', result.data.new_stock < 10);
+          el.classList.toggle('text-slate-600', result.data.new_stock >= 10);
+        });
+        var sharedTag = result.data.is_shared ? ' (Shared)' : '';
+        var verb = nextStatus === 'taken' ? 'Taken' : 'Restored';
+        window.mmToast(verb + ' · Stock now ' + result.data.new_stock + ' — ' + result.data.stock_med_name + sharedTag, nextStatus === 'taken' ? 'success' : '');
+      } else {
+        window.mmToast(nextStatus === 'taken' ? 'Dose marked as taken' : 'Dose marked as pending', nextStatus === 'taken' ? 'success' : '');
+      }
+    })
+    .catch(function (err) {
+      // Revert UI cleanly on failure
+      applyCardState(card, btn, currentlyTaken);
+      refreshProgressRing();
+      window.mmToast(err.message || 'Connection error. Please try again.', 'error');
+    })
+    .finally(function () {
+      btn.disabled = false;
+    });
+  });
+
+  function applyCardState(card, btn, taken) {
+    card.setAttribute('data-taken', taken ? '1' : '0');
+    btn.classList.toggle('is-taken', taken);
+    btn.setAttribute('aria-pressed', taken ? 'true' : 'false');
+
+    card.classList.toggle('border-emerald-200/80', taken);
+    card.classList.toggle('bg-emerald-50/50', taken);
+    card.classList.toggle('border-slate-200/90', !taken);
+    card.classList.toggle('bg-slate-50/40', !taken);
+
+    var title = card.querySelector('.dose-title');
+    if (title) {
+      title.classList.toggle('text-slate-500', taken);
+      title.classList.toggle('line-through', taken);
+      title.classList.toggle('text-slate-900', !taken);
+    }
+    var statusLabel = card.querySelector('.dose-status-label');
+    if (statusLabel) {
+      statusLabel.textContent = taken ? 'Taken' : 'Tap to log';
+      statusLabel.classList.toggle('text-emerald-700', taken);
+      statusLabel.classList.toggle('text-slate-400', !taken);
+    }
+  }
+
+  // ── Prescription Detail Modal ──────────────────────────────────────────────
+  document.addEventListener('click', function (e) {
+    var trigger = e.target.closest('[data-view-rx]');
+    if (!trigger) return;
+    try {
+      var d = JSON.parse(trigger.getAttribute('data-view-rx'));
+      document.getElementById('rx-detail-badge').textContent = d.form + ' · ' + d.period + (d.is_antibiotic ? ' · Antibiotic' : '');
+      document.getElementById('rx-detail-title').textContent = d.name;
+      document.getElementById('rx-detail-dose').textContent = d.dose;
+      document.getElementById('rx-detail-timing').textContent = d.timing;
+      document.getElementById('rx-detail-patient').textContent = d.patient;
+      document.getElementById('rx-detail-left').textContent = d.duration_label || 'Ongoing';
+      document.getElementById('rx-detail-doctor').textContent = d.doctor;
+
+      var notesWrap = document.getElementById('rx-detail-notes-wrap');
+      if (d.notes && d.notes.trim() !== '') {
+        document.getElementById('rx-detail-notes').textContent = d.notes;
+        notesWrap.classList.remove('hidden');
+      } else {
+        notesWrap.classList.add('hidden');
+      }
+
+      var attachLink = document.getElementById('rx-detail-attachment');
+      if (d.attachment && d.attachment.trim() !== '') {
+        attachLink.href = d.attachment;
+        attachLink.classList.remove('hidden');
+      } else {
+        attachLink.classList.add('hidden');
+      }
+
+      window.mmOpenModal('rx-detail-modal');
+    } catch (err) {}
+  });
+})();
+</script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

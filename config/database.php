@@ -1,9 +1,77 @@
 <?php
-$databaseHost = getenv('DB_HOST') ?: '127.0.0.1';
-$databasePort = getenv('DB_PORT') ?: '3306';
-$databaseName = getenv('DB_NAME') ?: 'medicine_manager';
-$databaseUser = getenv('DB_USER') ?: 'root';
-$databasePass = getenv('DB_PASS') ?: '';
+declare(strict_types=1);
+
+/**
+ * ============================================================================
+ * Patient Medicine Manager — Application & Database Configuration
+ * ============================================================================
+ * HOSTINGER DEPLOYMENT:
+ *   1. Change APP_ENV from 'local' to 'production'.
+ *   2. Set APP_BASE_URL to '' (for root domain/subdomain) or '/health'
+ *      (for subfolder deployment), or keep 'auto' for automatic detection.
+ *   3. Fill in your Hostinger MySQL credentials in the 'production' block.
+ * ============================================================================
+ */
+
+// Environment: 'local' (XAMPP development) or 'production' (Hostinger live)
+if (!defined('APP_ENV')) {
+    define('APP_ENV', getenv('APP_ENV') ?: 'local');
+}
+
+// Base URL path (no trailing slash):
+//   'auto'                           -> auto-detect (works in XAMPP & Hostinger)
+//   ''                               -> https://yourdomain.com/
+//   '/health'                        -> https://yourdomain.com/health/
+//   '/health/Patients-Medicine-Manager' -> local XAMPP nested folder
+if (!defined('APP_BASE_URL')) {
+    define('APP_BASE_URL', getenv('APP_BASE_URL') ?: 'auto');
+}
+
+// App metadata
+if (!defined('APP_NAME')) {
+    define('APP_NAME', 'Patient Medicine Manager');
+}
+if (!defined('APP_SHORT_NAME')) {
+    define('APP_SHORT_NAME', 'MediManager');
+}
+
+// Default timezone (change if needed, e.g. 'Asia/Dhaka', 'UTC')
+date_default_timezone_set(getenv('APP_TIMEZONE') ?: 'Asia/Dhaka');
+
+// Error reporting based on environment
+if (APP_ENV === 'production') {
+    ini_set('display_errors', '0');
+    ini_set('display_startup_errors', '0');
+    ini_set('log_errors', '1');
+    error_reporting(E_ALL & ~E_DEPRECATED & ~E_STRICT);
+} else {
+    ini_set('display_errors', '1');
+    ini_set('display_startup_errors', '1');
+    ini_set('log_errors', '1');
+    error_reporting(E_ALL);
+}
+
+// Database credentials by environment
+if (APP_ENV === 'production') {
+    // ── Hostinger Shared Hosting Credentials (EDIT THESE FOR LIVE) ──────────
+    $databaseHost = getenv('DB_HOST') ?: 'localhost';
+    $databasePort = getenv('DB_PORT') ?: '3306';
+    $databaseName = getenv('DB_NAME') ?: 'YOUR_HOSTINGER_DB_NAME';
+    $databaseUser = getenv('DB_USER') ?: 'YOUR_HOSTINGER_DB_USER';
+    $databasePass = getenv('DB_PASS') ?: 'YOUR_HOSTINGER_DB_PASSWORD';
+} else {
+    // ── Local XAMPP Credentials ─────────────────────────────────────────────
+    $databaseHost = getenv('DB_HOST') ?: '127.0.0.1';
+    $databasePort = getenv('DB_PORT') ?: '3306';
+    $databaseName = getenv('DB_NAME') ?: 'medicine_manager';
+    $databaseUser = getenv('DB_USER') ?: 'root';
+    $databasePass = getenv('DB_PASS') ?: '';
+}
+
+function isProduction(): bool
+{
+    return APP_ENV === 'production';
+}
 
 function getDbConnection(): PDO
 {
@@ -15,99 +83,194 @@ function getDbConnection(): PDO
 
     global $databaseHost, $databasePort, $databaseName, $databaseUser, $databasePass;
 
-    $dsnCandidates = [
-        "mysql:host={$databaseHost};port={$databasePort};charset=utf8mb4",
+    $options = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES => false,
     ];
 
-    if ($databaseHost === '127.0.0.1' || $databaseHost === 'localhost') {
-        $dsnCandidates[] = "mysql:host=localhost;port={$databasePort};charset=utf8mb4";
-        $dsnCandidates[] = "mysql:host=127.0.0.1;port={$databasePort};charset=utf8mb4";
+    if (isProduction()) {
+        // Production: connect directly to the pre-created Hostinger database.
+        // Never attempt CREATE DATABASE or schema DDL on shared hosting requests.
+        $dsn = "mysql:host={$databaseHost};port={$databasePort};dbname={$databaseName};charset=utf8mb4";
+        try {
+            $pdo = new PDO($dsn, $databaseUser, $databasePass, $options);
+            return $pdo;
+        } catch (PDOException $e) {
+            error_log('[MedManager DB Error] ' . $e->getMessage());
+            throw new RuntimeException('Unable to connect to the database. Please try again later.');
+        }
+    }
+
+    // Local development: allow fallback between 127.0.0.1 and localhost
+    $hostCandidates = [$databaseHost];
+    if ($databaseHost === '127.0.0.1') {
+        $hostCandidates[] = 'localhost';
+    } elseif ($databaseHost === 'localhost') {
+        $hostCandidates[] = '127.0.0.1';
     }
 
     $lastException = null;
-
-    foreach ($dsnCandidates as $dsn) {
+    foreach ($hostCandidates as $host) {
+        // Try connecting straight to the database first (fast path)
         try {
-            $pdo = new PDO(
-                $dsn,
-                $databaseUser,
-                $databasePass,
-                [
-                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                ]
-            );
+            $dsn = "mysql:host={$host};port={$databasePort};dbname={$databaseName};charset=utf8mb4";
+            $pdo = new PDO($dsn, $databaseUser, $databasePass, $options);
             break;
-        } catch (PDOException $exception) {
-            $lastException = $exception;
+        } catch (PDOException $e) {
+            $lastException = $e;
+            // Database may not exist yet — try server-level connection to create it
+            if ((int) $e->getCode() === 1049 || str_contains($e->getMessage(), 'Unknown database')) {
+                try {
+                    $serverDsn = "mysql:host={$host};port={$databasePort};charset=utf8mb4";
+                    $pdo = new PDO($serverDsn, $databaseUser, $databasePass, $options);
+                    $safeDb = str_replace('`', '``', $databaseName);
+                    $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$safeDb}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+                    $pdo->exec("USE `{$safeDb}`");
+                    break;
+                } catch (PDOException $inner) {
+                    $lastException = $inner;
+                }
+            }
         }
     }
 
     if (!($pdo instanceof PDO)) {
-        throw new RuntimeException('Database connection failed: ' . $lastException->getMessage());
+        error_log('[MedManager DB Error] ' . ($lastException?->getMessage() ?? 'Unknown error'));
+        throw new RuntimeException(
+            isProduction()
+                ? 'Unable to connect to the database. Please try again later.'
+                : 'Database connection failed: ' . ($lastException?->getMessage() ?? 'Unknown error')
+        );
     }
 
-    try {
-        $pdo->exec("CREATE DATABASE IF NOT EXISTS `{$databaseName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        $pdo->exec("USE `{$databaseName}`");
+    // Run schema bootstrap ONCE when core tables are missing (never on every request)
+    bootstrapLocalSchemaIfNeeded($pdo);
 
-        $schemaSql = file_get_contents(__DIR__ . '/../database_schema.sql');
-        if ($schemaSql !== false) {
-            $statements = array_filter(array_map('trim', explode(';', $schemaSql)));
+    return $pdo;
+}
+
+function bootstrapLocalSchemaIfNeeded(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+
+    try {
+        $stmt = $pdo->query("SHOW TABLES LIKE 'users'");
+        $hasUsers = $stmt->fetchColumn() !== false;
+
+        $stmt = $pdo->query("SHOW TABLES LIKE 'medicine_purchases'");
+        $hasPurchases = $stmt->fetchColumn() !== false;
+
+        $stmt = $pdo->query("SHOW TABLES LIKE 'medicine_reminders'");
+        $hasReminders = $stmt->fetchColumn() !== false;
+
+        $stmt = $pdo->query("SHOW TABLES LIKE 'shops'");
+        $hasShops = $stmt->fetchColumn() !== false;
+
+        $hasMedLifetimeCol = false;
+        if ($hasUsers) {
+            $colStmt = $pdo->query("SHOW COLUMNS FROM medicines LIKE 'is_lifetime'");
+            $hasMedLifetimeCol = $colStmt && $colStmt->fetchColumn() !== false;
+        }
+
+        $hasRxLifetimeCol = false;
+        if ($hasUsers) {
+            $colStmt = $pdo->query("SHOW COLUMNS FROM prescription_items LIKE 'is_lifetime'");
+            $hasRxLifetimeCol = $colStmt && $colStmt->fetchColumn() !== false;
+        }
+
+        $stmt = $pdo->query("SHOW TABLES LIKE 'medicine_catalog'");
+        $hasCatalog = $stmt->fetchColumn() !== false;
+
+        $hasSharedCol = false;
+        $hasTrackingCol = false;
+        $hasDeductCol = false;
+        if ($hasUsers) {
+            $c1 = $pdo->query("SHOW COLUMNS FROM medicines LIKE 'is_shared'");
+            $hasSharedCol = $c1 && $c1->fetchColumn() !== false;
+            $c2 = $pdo->query("SHOW COLUMNS FROM prescription_items LIKE 'tracking_start_date'");
+            $hasTrackingCol = $c2 && $c2->fetchColumn() !== false;
+            $c3 = $pdo->query("SHOW COLUMNS FROM daily_medications LIKE 'stock_deducted'");
+            $hasDeductCol = $c3 && $c3->fetchColumn() !== false;
+        }
+
+        if ($hasUsers && $hasShops && $hasPurchases && $hasReminders && $hasCatalog && $hasMedLifetimeCol && $hasRxLifetimeCol && $hasSharedCol && $hasTrackingCol && $hasDeductCol) {
+            return;
+        }
+
+        $schemaFile = dirname(__DIR__) . '/database_schema.sql';
+        if (is_file($schemaFile)) {
+            $schemaSql = (string) file_get_contents($schemaFile);
+            $cleanSql = preg_replace('/^\s*--.*$/m', '', $schemaSql) ?? $schemaSql;
+            $statements = array_filter(array_map('trim', explode(';', $cleanSql)));
+
             foreach ($statements as $statement) {
                 if ($statement === '') {
                     continue;
                 }
                 try {
                     $pdo->exec($statement);
-                } catch (Throwable $e) {
-                    // Already exists, continue
+                } catch (Throwable $ignore) {
+                    // Table already exists
                 }
             }
         }
 
+        // Non-destructive column upgrades for existing local databases
+        $alterStatements = [
+            "ALTER TABLE medicines ADD COLUMN start_date DATE NULL AFTER expiry_date",
+            "ALTER TABLE medicines ADD COLUMN duration_value INT NULL AFTER start_date",
+            "ALTER TABLE medicines ADD COLUMN duration_unit ENUM('days','months','lifetime') NOT NULL DEFAULT 'lifetime' AFTER duration_value",
+            "ALTER TABLE medicines ADD COLUMN is_lifetime TINYINT(1) NOT NULL DEFAULT 0 AFTER duration_unit",
+            "ALTER TABLE medicines ADD COLUMN is_shared TINYINT(1) NOT NULL DEFAULT 0 AFTER is_lifetime",
+            "ALTER TABLE medicines ADD COLUMN deduct_on_take TINYINT(1) NOT NULL DEFAULT 1 AFTER is_shared",
+            "ALTER TABLE medicines ADD COLUMN opened_date DATE NULL AFTER deduct_on_take",
+            "ALTER TABLE medicines ADD COLUMN open_shelf_days INT NULL AFTER opened_date",
+            "ALTER TABLE medicines ADD COLUMN eye_target ENUM('both','left','right') NULL AFTER open_shelf_days",
+            "ALTER TABLE prescription_items ADD COLUMN duration_value INT NULL AFTER duration_days",
+            "ALTER TABLE prescription_items ADD COLUMN duration_unit ENUM('days','months','lifetime') NOT NULL DEFAULT 'days' AFTER duration_value",
+            "ALTER TABLE prescription_items ADD COLUMN is_lifetime TINYINT(1) NOT NULL DEFAULT 0 AFTER duration_unit",
+            "ALTER TABLE prescription_items ADD COLUMN tracking_start_date DATE NULL AFTER start_date",
+            "ALTER TABLE prescription_items ADD COLUMN inventory_medicine_id INT NULL AFTER tracking_start_date",
+            "ALTER TABLE prescription_items ADD COLUMN eye_target ENUM('both','left','right') NULL AFTER inventory_medicine_id",
+            "ALTER TABLE daily_medications ADD COLUMN inventory_medicine_id INT NULL AFTER family_member_id",
+            "ALTER TABLE daily_medications ADD COLUMN deduct_qty INT NOT NULL DEFAULT 1 AFTER status",
+            "ALTER TABLE daily_medications ADD COLUMN stock_deducted TINYINT(1) NOT NULL DEFAULT 0 AFTER deduct_qty",
+            "ALTER TABLE daily_medications ADD COLUMN is_retroactive TINYINT(1) NOT NULL DEFAULT 0 AFTER stock_deducted",
+            "ALTER TABLE daily_medications ADD COLUMN notes VARCHAR(255) NULL AFTER is_retroactive",
+        ];
+        foreach ($alterStatements as $sql) {
+            try {
+                $pdo->exec($sql);
+            } catch (Throwable $ignore) {
+                // Column already exists
+            }
+        }
+        // Default deduct_on_take=0 for existing liquid/drop/inhaler/ointment forms
         try {
-            $pdo->exec("ALTER TABLE doctors ADD COLUMN notes TEXT NULL");
-        } catch (Throwable $e) {
-            // Column already exists or error
+            $pdo->exec("UPDATE medicines SET deduct_on_take = 0 WHERE form_type IN ('Drops','Syrup','Inhaler','Ointment') AND opened_date IS NULL AND open_shelf_days IS NULL");
+        } catch (Throwable $ignore) {
         }
 
-        try {
-            $pdo->exec("ALTER TABLE prescriptions MODIFY doctor_name VARCHAR(100) NULL");
-            $pdo->exec("ALTER TABLE prescriptions MODIFY medication_name VARCHAR(150) NULL");
-            $pdo->exec("ALTER TABLE prescriptions MODIFY dosage VARCHAR(100) NULL");
-            $pdo->exec("ALTER TABLE prescriptions MODIFY frequency VARCHAR(100) NULL");
-        } catch (Throwable $e) {
-            // Already modified or error
+        // Seed starter Bangladesh medicine catalog if empty
+        $seedFile = dirname(__DIR__) . '/includes/catalog_seed.php';
+        if (is_file($seedFile)) {
+            require_once $seedFile;
+            seedMedicineCatalogIfEmpty($pdo);
         }
-    } catch (PDOException $exception) {
-        throw new RuntimeException('Database connection failed: ' . $exception->getMessage());
+
+        // Seed a default admin only when creating a brand-new local database
+        $count = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        if ($count === 0) {
+            $hash = password_hash('admin123', PASSWORD_DEFAULT);
+            $insert = $pdo->prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')");
+            $insert->execute(['System Admin', 'admin@medicinemanager.com', $hash]);
+        }
+    } catch (Throwable $e) {
+        error_log('[MedManager Schema Bootstrap] ' . $e->getMessage());
     }
-
-    return $pdo;
-}
-
-function ensureDefaultAdmin(): void
-{
-    $pdo = getDbConnection();
-
-    $stmt = $pdo->query("SHOW TABLES LIKE 'users'");
-    if ($stmt->rowCount() === 0) {
-        return;
-    }
-
-    $stmt = $pdo->prepare("SELECT COUNT(*) FROM users WHERE role = 'admin'");
-    $stmt->execute();
-
-    if ((int) $stmt->fetchColumn() === 0) {
-        $passwordHash = password_hash('admin123', PASSWORD_DEFAULT);
-        $insert = $pdo->prepare("INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')");
-        $insert->execute(['System Admin', 'admin@medicinemanager.com', $passwordHash]);
-    }
-}
-
-try {
-    ensureDefaultAdmin();
-} catch (Throwable $exception) {
-    // The app will display a friendly message on the login or dashboard pages if the schema is not ready.
 }

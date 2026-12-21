@@ -1,69 +1,104 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $name = trim($_POST['name'] ?? '');
-    $email = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
-    $confirmPassword = $_POST['confirm_password'] ?? '';
+if (isAuthenticated()) {
+    header('Location: ' . appUrl('modules/dashboard/index.php'));
+    exit;
+}
 
-    if ($name === '' || $email === '' || $password === '' || $confirmPassword === '') {
-        $error = 'All fields are required.';
+$error = null;
+$name = '';
+$email = '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim((string) ($_POST['name'] ?? ''));
+    $email = trim((string) ($_POST['email'] ?? ''));
+    $password = (string) ($_POST['password'] ?? '');
+    $confirmPassword = (string) ($_POST['confirm_password'] ?? '');
+
+    if (!verifyCsrf()) {
+        $error = 'Your session expired. Please submit the form again.';
+    } elseif ($name === '' || $email === '' || $password === '' || $confirmPassword === '') {
+        $error = 'Please complete all required fields.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = 'Please enter a valid email address.';
+    } elseif (strlen($password) < 8) {
+        $error = 'Password must be at least 8 characters long.';
     } elseif ($password !== $confirmPassword) {
         $error = 'Passwords do not match.';
     } else {
         try {
             $pdo = getDbConnection();
-            $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ?');
+            $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
             $stmt->execute([$email]);
             if ($stmt->fetch()) {
-                $error = 'An account with that email already exists.';
+                $error = 'An account with that email address already exists.';
             } else {
                 $hash = password_hash($password, PASSWORD_DEFAULT);
                 $insert = $pdo->prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)');
                 $insert->execute([$name, $email, $hash, 'patient']);
-                $userId = (int) $pdo->lastInsertId();
-                $_SESSION['user_id'] = $userId;
+                session_regenerate_id(true);
+                $_SESSION['user_id'] = (int) $pdo->lastInsertId();
                 $_SESSION['name'] = $name;
                 $_SESSION['role'] = 'patient';
-                header('Location: ' . appBaseUrl() . '/modules/dashboard/index.php');
+                setFlash('success', 'Your account is ready.');
+                header('Location: ' . appUrl('modules/dashboard/index.php'));
                 exit;
             }
         } catch (Throwable $exception) {
-            $error = 'Registration failed: ' . $exception->getMessage();
+            $error = userSafeError($exception, 'Could not create your account right now. Please try again.');
         }
     }
 }
 
+$pageTitle = 'Create Account';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
-<main class="flex-1 flex items-center justify-center px-4 py-16">
-    <div class="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-8 card-sheen">
-        <h1 class="text-2xl font-semibold text-slate-900">Create your account</h1>
-        <p class="mt-2 text-sm text-slate-600">Start tracking medications and prescriptions for yourself or your family.</p>
-        <?php if (!empty($error)): ?>
-            <div class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><?= htmlspecialchars($error) ?></div>
+<main class="flex-1 flex items-center justify-center px-4 py-10 sm:py-16">
+    <div class="w-full max-w-md app-card rounded-3xl p-6 sm:p-8">
+        <div class="flex items-center gap-3 mb-6">
+            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(APP_SHORT_NAME) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
+            <div>
+                <h1 class="text-xl font-bold tracking-tight text-slate-900">Create account</h1>
+                <p class="text-sm text-slate-500">Organize medicines for yourself or family</p>
+            </div>
+        </div>
+
+        <?php if ($error !== null): ?>
+            <div class="mb-5 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+                <span class="shrink-0 mt-0.5"><?= icon('alert-circle', 'w-4 h-4') ?></span>
+                <span><?= e($error) ?></span>
+            </div>
         <?php endif; ?>
-        <form class="mt-6 space-y-4" method="post" action="<?= appBaseUrl() ?>/modules/auth/register.php">
+
+        <form class="space-y-4" method="post" action="<?= e(appUrl('modules/auth/register.php')) ?>" novalidate>
+            <?= csrfField() ?>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Full name</label>
-                <input type="text" name="name" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="reg-name" class="mb-1.5 block text-sm font-medium text-slate-700">Full name</label>
+                <input id="reg-name" type="text" name="name" value="<?= e($name) ?>" autocomplete="name" class="app-input" placeholder="Your full name" required>
             </div>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Email</label>
-                <input type="email" name="email" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="reg-email" class="mb-1.5 block text-sm font-medium text-slate-700">Email address</label>
+                <input id="reg-email" type="email" name="email" value="<?= e($email) ?>" autocomplete="email" inputmode="email" class="app-input" placeholder="you@example.com" required>
             </div>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Password</label>
-                <input type="password" name="password" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="reg-password" class="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
+                <input id="reg-password" type="password" name="password" autocomplete="new-password" class="app-input" placeholder="Minimum 8 characters" required>
             </div>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Confirm password</label>
-                <input type="password" name="confirm_password" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="reg-confirm" class="mb-1.5 block text-sm font-medium text-slate-700">Confirm password</label>
+                <input id="reg-confirm" type="password" name="confirm_password" autocomplete="new-password" class="app-input" placeholder="Repeat password" required>
             </div>
-            <button class="w-full rounded-full bg-teal-600 px-4 py-3 font-semibold text-white">Register</button>
+            <button type="submit" class="btn-primary w-full mt-2">
+                <span>Create account</span>
+                <?= icon('arrow-right', 'w-4 h-4') ?>
+            </button>
         </form>
-        <p class="mt-4 text-center text-sm text-slate-600">Already have an account? <a href="<?= appBaseUrl() ?>/modules/auth/login.php" class="font-semibold text-teal-700">Sign in</a></p>
+
+        <p class="mt-6 text-center text-sm text-slate-600">
+            Already have an account?
+            <a href="<?= e(appUrl('modules/auth/login.php')) ?>" class="font-semibold text-teal-700 hover:underline">Sign in</a>
+        </p>
     </div>
 </main>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

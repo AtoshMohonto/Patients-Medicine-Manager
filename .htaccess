@@ -1,0 +1,46 @@
+# Patient Medicine Manager — Apache / Hostinger Configuration
+Options -Indexes
+
+# Prevent direct browser access to sensitive files
+<FilesMatch "(^\.|composer\.(json|lock)|database_schema\.sql|\.sql$|\.log$|\.md$|\.env$)">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct browser access to config/ and includes/ directories
+    RewriteRule ^(config|includes)(/|$) - [F,L,NC]
+
+    # Force HTTPS on live hosting (skip localhost / 127.0.0.1 / ::1 for XAMPP)
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteCond %{HTTP_HOST} !^localhost(:[0-9]+)?$ [NC]
+    RewriteCond %{HTTP_HOST} !^127\.0\.0\.1(:[0-9]+)?$ [NC]
+    RewriteCond %{HTTP_HOST} !^\[::1\](:[0-9]+)?$ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# Security headers
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+    # Never serve stale Service Worker or Web App Manifest
+    <FilesMatch "^(sw\.js|manifest\.json)$">
+        Header set Cache-Control "no-cache, no-store, must-revalidate"
+    </FilesMatch>
+</IfModule>
+
+# Correct MIME types for PWA files
+<IfModule mod_mime.c>
+    AddType application/manifest+json .webmanifest .json
+    AddType image/svg+xml .svg
+</IfModule>

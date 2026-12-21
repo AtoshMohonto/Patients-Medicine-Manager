@@ -5,81 +5,87 @@ if (isset($_GET['logout'])) {
     logoutUser();
 }
 
-if (isset($_GET['demo']) && $_GET['demo'] === 'admin') {
-    try {
-        $pdo = getDbConnection();
-        $stmt = $pdo->prepare('SELECT id, name, role FROM users WHERE email = ?');
-        $stmt->execute(['admin@medicinemanager.com']);
-        $user = $stmt->fetch();
-        if ($user) {
-            $_SESSION['user_id'] = (int) $user['id'];
-            $_SESSION['name'] = $user['name'];
-            $_SESSION['role'] = $user['role'];
-            header('Location: ' . appBaseUrl() . '/modules/dashboard/index.php');
-            exit;
-        }
-    } catch (Throwable $e) {
-        // Fallback to normal login form
-    }
+if (isAuthenticated()) {
+    header('Location: ' . appUrl('modules/dashboard/index.php'));
+    exit;
 }
 
+$error = null;
+$email = '';
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $email = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
+    $email = trim((string) ($_POST['email'] ?? ''));
+    $password = (string) ($_POST['password'] ?? '');
 
-    if (isset($_POST['demo_login'])) {
-        $email = 'admin@medicinemanager.com';
-        $password = 'admin123';
-    }
-
-    if ($email === '' || $password === '') {
-        $error = 'Email and password are required.';
+    if (!verifyCsrf()) {
+        $error = 'Your session expired. Please try signing in again.';
+    } elseif ($email === '' || $password === '') {
+        $error = 'Please enter both your email address and password.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = 'Please enter a valid email address.';
     } else {
         try {
             $pdo = getDbConnection();
-            $stmt = $pdo->prepare('SELECT id, name, role, password_hash FROM users WHERE email = ?');
+            $stmt = $pdo->prepare('SELECT id, name, role, password_hash FROM users WHERE email = ? LIMIT 1');
             $stmt->execute([$email]);
             $user = $stmt->fetch();
 
-            if ($user && password_verify($password, $user['password_hash'])) {
+            if ($user && password_verify($password, (string) $user['password_hash'])) {
+                session_regenerate_id(true);
                 $_SESSION['user_id'] = (int) $user['id'];
-                $_SESSION['name'] = $user['name'];
-                $_SESSION['role'] = $user['role'];
-                header('Location: ' . appBaseUrl() . '/modules/dashboard/index.php');
+                $_SESSION['name'] = (string) $user['name'];
+                $_SESSION['role'] = (string) $user['role'];
+                header('Location: ' . appUrl('modules/dashboard/index.php'));
                 exit;
             }
 
-            $error = 'Invalid credentials.';
+            $error = 'Incorrect email address or password.';
         } catch (Throwable $exception) {
-            $error = 'Login failed: ' . $exception->getMessage();
+            $error = userSafeError($exception, 'Sign in is temporarily unavailable. Please try again.');
         }
     }
 }
 
+$pageTitle = 'Sign in';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
-<main class="flex-1 flex items-center justify-center px-4 py-16">
-    <div class="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-8 card-sheen">
-        <h1 class="text-2xl font-semibold text-slate-900">Welcome back</h1>
-        <p class="mt-2 text-sm text-slate-600">Sign in to continue managing your care plan.</p>
-        <?php if (!empty($error)): ?>
-            <div class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"><?= htmlspecialchars($error) ?></div>
+<main class="flex-1 flex items-center justify-center px-4 py-10 sm:py-16">
+    <div class="w-full max-w-md app-card rounded-3xl p-6 sm:p-8">
+        <div class="flex items-center gap-3 mb-6">
+            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(APP_SHORT_NAME) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
+            <div>
+                <h1 class="text-xl font-bold tracking-tight text-slate-900">Sign in</h1>
+                <p class="text-sm text-slate-500">Continue to your care schedule</p>
+            </div>
+        </div>
+
+        <?php if ($error !== null): ?>
+            <div class="mb-5 flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" role="alert">
+                <span class="shrink-0 mt-0.5"><?= icon('alert-circle', 'w-4 h-4') ?></span>
+                <span><?= e($error) ?></span>
+            </div>
         <?php endif; ?>
-        <form class="mt-6 space-y-4" method="post" action="<?= appBaseUrl() ?>/modules/auth/login.php">
+
+        <form class="space-y-4" method="post" action="<?= e(appUrl('modules/auth/login.php')) ?>" novalidate>
+            <?= csrfField() ?>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Email</label>
-                <input type="email" name="email" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="login-email" class="mb-1.5 block text-sm font-medium text-slate-700">Email address</label>
+                <input id="login-email" type="email" name="email" value="<?= e($email) ?>" autocomplete="email" inputmode="email" class="app-input" placeholder="you@example.com" required>
             </div>
             <div>
-                <label class="mb-1 block text-sm font-medium text-slate-700">Password</label>
-                <input type="password" name="password" class="w-full rounded-xl border border-slate-300 px-3 py-2" required>
+                <label for="login-password" class="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
+                <input id="login-password" type="password" name="password" autocomplete="current-password" class="app-input" placeholder="Enter your password" required>
             </div>
-            <button class="w-full rounded-full bg-teal-600 px-4 py-3 font-semibold text-white">Login</button>
-            <div class="pt-2">
-                <button type="submit" name="demo_login" value="1" class="w-full rounded-full border border-teal-600 bg-teal-50 px-4 py-2.5 text-sm font-semibold text-teal-700 hover:bg-teal-100 transition">⚡ Quick Demo Admin Login</button>
-            </div>
+            <button type="submit" class="btn-primary w-full mt-2">
+                <span>Sign in</span>
+                <?= icon('arrow-right', 'w-4 h-4') ?>
+            </button>
         </form>
-        <p class="mt-4 text-center text-sm text-slate-600">Need an account? <a href="<?= appBaseUrl() ?>/modules/auth/register.php" class="font-semibold text-teal-700">Register</a></p>
+
+        <p class="mt-6 text-center text-sm text-slate-600">
+            New here?
+            <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="font-semibold text-teal-700 hover:underline">Create an account</a>
+        </p>
     </div>
 </main>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>
