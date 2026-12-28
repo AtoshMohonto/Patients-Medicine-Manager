@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/schedule.php';
 requireAuth();
 
 $pdo = getDbConnection();
@@ -7,6 +8,23 @@ $userId = (int) $_SESSION['user_id'];
 
 $success = null;
 $error = null;
+
+// The prescription being edited, with its medicines
+$isUpdate = $_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'update';
+$editing = null;
+$editingItems = [];
+$editId = (int) ($isUpdate ? ($_POST['prescription_id'] ?? 0) : ($_GET['edit'] ?? 0));
+if ($editId > 0) {
+    $stmt = $pdo->prepare('SELECT * FROM prescriptions WHERE id = ? AND user_id = ?');
+    $stmt->execute([$editId, $userId]);
+    $editing = $stmt->fetch() ?: null;
+    if ($editing) {
+        $stmt = $pdo->prepare('SELECT * FROM prescription_items WHERE prescription_id = ? AND user_id = ? ORDER BY id');
+        $stmt->execute([$editId, $userId]);
+        $editingItems = array_column($stmt->fetchAll(), null, 'id');
+    }
+}
+$editTracking = $editingItems ? min(array_map(static fn (array $it): string => (string) ($it['tracking_start_date'] ?: substr((string) $it['created_at'], 0, 10)), $editingItems)) : date('Y-m-d');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verifyCsrf()) {
@@ -17,26 +35,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'delete') {
             $deleteId = (int) ($_POST['prescription_id'] ?? 0);
             if ($deleteId > 0) {
-                $stmt = $pdo->prepare('SELECT file_path FROM prescriptions WHERE id = ? AND user_id = ? LIMIT 1');
-                $stmt->execute([$deleteId, $userId]);
-                $existing = $stmt->fetch();
-
-                if ($existing) {
-                    $del = $pdo->prepare('DELETE FROM prescriptions WHERE id = ? AND user_id = ?');
-                    $del->execute([$deleteId, $userId]);
-
-                    // Clean up local uploaded file safely
-                    $fp = (string) ($existing['file_path'] ?? '');
-                    if ($fp !== '' && str_contains($fp, 'uploads/')) {
-                        $filename = basename($fp);
-                        $fullPath = dirname(__DIR__, 2) . '/uploads/' . $filename;
-                        if (is_file($fullPath)) {
-                            @unlink($fullPath);
-                        }
-                    }
+                $files = prescriptionFiles($pdo, 'id = ? AND user_id = ?', [$deleteId, $userId]);
+                $del = $pdo->prepare('DELETE FROM prescriptions WHERE id = ? AND user_id = ?');
+                $del->execute([$deleteId, $userId]);
+                deleteUploadedFiles($files);
+                if ($del->rowCount() > 0) {
                     $success = 'Prescription deleted.';
                 }
             }
+        } elseif ($action === 'stop_item') {
+            $stmt = $pdo->prepare('SELECT id, start_date FROM prescription_items WHERE id = ? AND user_id = ? LIMIT 1');
+            $stmt->execute([(int) ($_POST['item_id'] ?? 0), $userId]);
+            if ($item = $stmt->fetch()) {
+                $daysTaken = (int) (new DateTimeImmutable((string) $item['start_date']))->diff(new DateTimeImmutable('today'))->format('%r%a');
+                if ($daysTaken > 0) {
+                    // Ends the course yesterday: it leaves Today and the alarms, the history stays
+                    $pdo->prepare('UPDATE prescription_items SET duration_unit = "days", duration_value = ?, duration_days = ?, is_lifetime = 0 WHERE id = ?')
+                        ->execute([$daysTaken, $daysTaken, $item['id']]);
+                } else {
+                    $pdo->prepare('DELETE FROM prescription_items WHERE id = ?')->execute([$item['id']]);
+                }
+                $success = 'Medicine stopped. It is no longer on Today or in the alarms.';
+            }
+        } elseif ($isUpdate && $editing === null) {
+            $error = 'This prescription no longer exists.';
         } else {
             $doctorId = !empty($_POST['doctor_id']) ? (int) $_POST['doctor_id'] : null;
             $doctorName = trim((string) ($_POST['doctor_name'] ?? ''));
@@ -116,8 +138,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($uploadError !== null) {
                 $error = $uploadError;
-            } elseif ($startDate === '') {
-                $error = 'Start date is required.';
+            } elseif (validDate($startDate) === null) {
+                $error = 'A valid start date is required.';
+            } elseif (array_filter($medicineRows, static fn ($row): bool => is_array($row) && ($row['dose_mode'] ?? '') === 'times' && !parseDoseTimes((string) ($row['dose_times'] ?? '')))) {
+                $error = 'Add at least one time for each medicine with set times.';
             } else {
                 $medNames = [];
                 $dosages = [];
@@ -126,9 +150,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $mName = trim((string) ($row['medicine_name'] ?? ''));
                     if ($mName !== '') {
                         $medNames[] = $mName;
-                        $mDose = (trim((string) ($row['morning_dose'] ?? '')) ?: '0') . '-'
-                               . (trim((string) ($row['noon_dose'] ?? '')) ?: '0') . '-'
-                               . (trim((string) ($row['night_dose'] ?? '')) ?: '0');
+                        $mTimes = ($row['dose_mode'] ?? '') === 'times' ? (string) ($row['dose_times'] ?? '') : null;
+                        $mDose = dosePatternLabel(['dose_times' => $mTimes, 'times_dose' => $row['times_dose'] ?? '', 'morning_dose' => $row['morning_dose'] ?? '', 'noon_dose' => $row['noon_dose'] ?? '', 'night_dose' => $row['night_dose'] ?? '']);
                         $dosages[] = $mDose;
                         $frequencies[] = trim((string) ($row['timing'] ?? 'Any Time'));
                     }
@@ -137,15 +160,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $summaryMedName = !empty($medNames) ? implode(', ', $medNames) : 'General Prescription';
                 $summaryDosage = !empty($dosages) ? implode('; ', array_unique($dosages)) : 'As prescribed';
                 $summaryFreq = !empty($frequencies) ? implode('; ', array_unique($frequencies)) : 'Daily';
+                // These are only headline summaries; the full list lives in prescription_items.
+                $summaryMedName = mb_strimwidth($summaryMedName, 0, 150, '…', 'UTF-8');
+                $summaryDosage = mb_strimwidth($summaryDosage, 0, 100, '…', 'UTF-8');
+                $summaryFreq = mb_strimwidth($summaryFreq, 0, 100, '…', 'UTF-8');
 
                 $pdo->beginTransaction();
                 try {
-                    $stmt = $pdo->prepare(
-                        'INSERT INTO prescriptions (user_id, family_member_id, doctor_id, doctor_name, medication_name, dosage, frequency, start_date, end_date, notes, file_path, file_type)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-                    );
-                    $stmt->execute([
-                        $userId,
+                    if ($editing && $uploadPath === null && empty($_POST['remove_attachment'])) {
+                        $keptPath = $editing['file_path'];
+                        $keptType = $editing['file_type'];
+                    } else {
+                        $keptPath = $uploadPath;
+                        $keptType = $fileType;
+                    }
+                    $stmt = $pdo->prepare($editing
+                        ? 'UPDATE prescriptions SET family_member_id = ?, doctor_id = ?, doctor_name = ?, medication_name = ?, dosage = ?, frequency = ?, start_date = ?, end_date = ?, notes = ?, file_path = ?, file_type = ? WHERE id = ? AND user_id = ?'
+                        : 'INSERT INTO prescriptions (family_member_id, doctor_id, doctor_name, medication_name, dosage, frequency, start_date, end_date, notes, file_path, file_type, user_id)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                    $stmt->execute(array_merge([
                         $familyMemberId,
                         $doctorId,
                         $doctorName !== '' ? $doctorName : null,
@@ -153,19 +186,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $summaryDosage,
                         $summaryFreq,
                         $startDate,
-                        $endDate !== '' ? $endDate : null,
+                        validDate($endDate),
                         $notes !== '' ? $notes : null,
-                        $uploadPath,
-                        $fileType,
-                    ]);
-                    $prescriptionId = (int) $pdo->lastInsertId();
+                        $keptPath,
+                        $keptType,
+                    ], $editing ? [$editId, $userId] : [$userId]));
+                    $prescriptionId = $editing ? $editId : (int) $pdo->lastInsertId();
+                    $keptItemIds = [];
 
                     $allowedForms = ['Tablet', 'Capsule', 'Syrup', 'Drops', 'Inhaler', 'Injection', 'Ointment'];
                     $allowedTimings = ['Before Meal', 'After Meal', 'Any Time'];
-                    $trackingStartDate = trim((string) ($_POST['tracking_start_date'] ?? ''));
-                    if ($trackingStartDate === '') {
-                        $trackingStartDate = date('Y-m-d');
-                    }
+                    $trackingStartDate = validDate((string) ($_POST['tracking_start_date'] ?? '')) ?? date('Y-m-d');
 
                     // Validate inventory medicine ownership
                     $invCheck = $pdo->prepare('SELECT id FROM medicines WHERE user_id = ?');
@@ -181,7 +212,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $timing = in_array($row['timing'] ?? '', $allowedTimings, true) ? $row['timing'] : 'Any Time';
                         $morningDose = trim((string) ($row['morning_dose'] ?? '')) ?: '0';
                         $noonDose = trim((string) ($row['noon_dose'] ?? '')) ?: '0';
+                        $doseTimes = null;
+                        $timesDose = null;
                         $nightDose = trim((string) ($row['night_dose'] ?? '')) ?: '0';
+                        if (($row['dose_mode'] ?? '') === 'times') {
+                            $doseTimes = implode(',', parseDoseTimes((string) ($row['dose_times'] ?? '')));
+                            $timesDose = trim((string) ($row['times_dose'] ?? '')) ?: '1';
+                            $morningDose = $noonDose = $nightDose = '0';
+                        }
                         $durationUnit = in_array($row['duration_unit'] ?? '', ['days', 'months', 'lifetime'], true) ? $row['duration_unit'] : 'days';
                         $isLifetime = $durationUnit === 'lifetime' ? 1 : 0;
                         $durationValue = $isLifetime ? null : max(1, (int) ($row['duration_value'] ?? ($row['duration_days'] ?? 7)));
@@ -193,35 +231,70 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $eyeTarget = $formType === 'Drops' && in_array($row['eye_target'] ?? '', ['both', 'left', 'right'], true) ? (string) $row['eye_target'] : ($formType === 'Drops' ? 'both' : null);
                         $isAntibiotic = !empty($row['is_antibiotic']) ? 1 : 0;
 
-                        $itemStmt = $pdo->prepare(
-                            'INSERT INTO prescription_items (user_id, family_member_id, prescription_id, medicine_name, form_type, morning_dose, noon_dose, night_dose, timing, duration_days, duration_value, duration_unit, is_lifetime, start_date, tracking_start_date, inventory_medicine_id, eye_target, is_antibiotic, notes)
-                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-                        );
-                        $itemStmt->execute([
-                            $userId,
-                            $familyMemberId,
-                            $prescriptionId,
-                            $medicineName,
-                            $formType,
-                            $morningDose,
-                            $noonDose,
-                            $nightDose,
-                            $timing,
-                            $durationDays,
-                            $durationValue,
-                            $durationUnit,
-                            $isLifetime,
-                            $startDate,
-                            $trackingStartDate,
-                            $invMedId,
-                            $eyeTarget,
-                            $isAntibiotic,
-                            $notes !== '' ? $notes : null,
-                        ]);
+                        // An existing medicine keeps its own dates unless the person changed them in the form
+                        $before = $editingItems[(int) ($row['item_id'] ?? 0)] ?? null;
+                        $itemStart = $startDate;
+                        $itemTracking = $trackingStartDate;
+                        if ($before) {
+                            if ($startDate === $editing['start_date'] || $before['start_date'] !== $editing['start_date']) {
+                                $itemStart = $before['start_date'];
+                            }
+                            if ($trackingStartDate === $editTracking) {
+                                $itemTracking = $before['tracking_start_date'];
+                            }
+                        } elseif ($editing) {
+                            $itemStart = max($startDate, date('Y-m-d'));
+                            $itemTracking = $itemStart;
+                        }
+                        $values = [
+                            'family_member_id' => $familyMemberId,
+                            'medicine_name' => $medicineName,
+                            'form_type' => $formType,
+                            'morning_dose' => $morningDose,
+                            'noon_dose' => $noonDose,
+                            'night_dose' => $nightDose,
+                            'dose_times' => $doseTimes,
+                            'times_dose' => $timesDose,
+                            'timing' => $timing,
+                            'duration_days' => $durationDays,
+                            'duration_value' => $durationValue,
+                            'duration_unit' => $durationUnit,
+                            'is_lifetime' => $isLifetime,
+                            'start_date' => $itemStart,
+                            'tracking_start_date' => $itemTracking,
+                            'inventory_medicine_id' => $invMedId,
+                            'eye_target' => $eyeTarget,
+                            'is_antibiotic' => $isAntibiotic,
+                            'notes' => $notes !== '' ? $notes : null,
+                        ];
+                        if (!$before) {
+                            $values += ['user_id' => $userId, 'prescription_id' => $prescriptionId];
+                            $pdo->prepare('INSERT INTO prescription_items (' . implode(', ', array_keys($values)) . ') VALUES (' . implode(', ', array_fill(0, count($values), '?')) . ')')
+                                ->execute(array_values($values));
+                            continue;
+                        }
+                        $keptItemIds[] = (int) $before['id'];
+                        $pdo->prepare('UPDATE prescription_items SET ' . implode(' = ?, ', array_keys($values)) . ' = ? WHERE id = ? AND user_id = ?')
+                            ->execute([...array_values($values), $before['id'], $userId]);
+                        if ($before['medicine_name'] !== $medicineName || (int) $before['family_member_id'] !== (int) $familyMemberId) {
+                            // The dose history follows a corrected name or person, unless another medicine still uses the old one
+                            $other = $pdo->prepare('SELECT COUNT(*) FROM prescription_items WHERE user_id = ? AND medicine_name = ? AND family_member_id <=> ?');
+                            $other->execute([$userId, $before['medicine_name'], $before['family_member_id']]);
+                            if ((int) $other->fetchColumn() === 0) {
+                                $pdo->prepare('UPDATE IGNORE daily_medications SET medication_name = ?, family_member_id = ? WHERE user_id = ? AND medication_name = ? AND family_member_id <=> ?')
+                                    ->execute([$medicineName, $familyMemberId, $userId, $before['medicine_name'], $before['family_member_id']]);
+                            }
+                        }
+                    }
+                    foreach (array_diff(array_keys($editingItems), $keptItemIds) as $removedId) {
+                        $pdo->prepare('DELETE FROM prescription_items WHERE id = ? AND user_id = ?')->execute([$removedId, $userId]);
                     }
 
                     $pdo->commit();
-                    setFlash('success', 'Prescription saved and added to your daily schedule.');
+                    if ($editing && $editing['file_path'] && $editing['file_path'] !== $keptPath) {
+                        deleteUploadedFiles([$editing['file_path']]);
+                    }
+                    setFlash('success', $editing ? 'Prescription updated.' : 'Prescription saved and added to your daily schedule.');
                     header('Location: ' . appUrl('modules/prescriptions/add.php'));
                     exit;
                 } catch (Throwable $exception) {
@@ -248,15 +321,45 @@ $stmt = $pdo->prepare('SELECT id, medicine_name, stock_quantity, is_shared, form
 $stmt->execute([$userId]);
 $inventoryMedicines = $stmt->fetchAll();
 
+$page = max(1, min(100000, (int) ($_GET['page'] ?? 1)));
 $stmt = $pdo->prepare(
     'SELECT p.*, f.name AS family_member_name
      FROM prescriptions p
      LEFT JOIN family_members f ON f.id = p.family_member_id
      WHERE p.user_id = ?
-     ORDER BY p.created_at DESC LIMIT 20'
+     ORDER BY p.created_at DESC, p.id DESC LIMIT 21 OFFSET ' . (($page - 1) * 20)
 );
 $stmt->execute([$userId]);
 $prescriptions = $stmt->fetchAll();
+$hasOlder = count($prescriptions) > 20;
+$prescriptions = array_slice($prescriptions, 0, 20);
+
+// After a failed save, put everything the person typed back into the form
+$old = $error !== null && in_array($_POST['action'] ?? '', ['create', 'update'], true) ? array_diff_key($_POST, ['csrf_token' => 1, 'action' => 1]) : null;
+if ($editing && $old === null) {
+    $old = [
+        'doctor_id' => (string) $editing['doctor_id'],
+        'doctor_name' => $editing['doctor_id'] ? '' : (string) $editing['doctor_name'],
+        'family_member_id' => (string) $editing['family_member_id'],
+        'start_date' => (string) $editing['start_date'],
+        'tracking_start_date' => $editTracking,
+        'end_date' => (string) $editing['end_date'],
+        'notes' => (string) $editing['notes'],
+        'medicines' => [],
+    ];
+    foreach ($editingItems as $it) {
+        $row = ['item_id' => (string) $it['id'], 'dose_mode' => $it['dose_times'] ? 'times' : 'periods'];
+        foreach (['medicine_name', 'form_type', 'eye_target', 'inventory_medicine_id', 'dose_times', 'times_dose', 'morning_dose', 'noon_dose', 'night_dose', 'timing'] as $field) {
+            $row[$field] = (string) $it[$field];
+        }
+        $row['duration_unit'] = $it['is_lifetime'] ? 'lifetime' : (string) ($it['duration_unit'] ?: 'days');
+        $row['duration_value'] = (string) ($it['duration_value'] ?? ($it['duration_days'] ?: 7));
+        if ($it['is_antibiotic']) {
+            $row['is_antibiotic'] = '1';
+        }
+        $old['medicines'][] = $row;
+    }
+}
 
 // Fetch items per prescription for the View Details modal
 $itemsByRx = [];
@@ -283,10 +386,12 @@ require_once __DIR__ . '/../../includes/header.php';
                     <h1 class="text-2xl font-bold tracking-tight text-slate-900">Prescriptions</h1>
                     <p class="mt-0.5 text-sm text-slate-500">Log treatment plans, doses, and prescription attachments.</p>
                 </div>
-                <button type="button" id="toggleRxFormBtn" class="btn-primary sm:shrink-0">
-                    <?= icon('plus', 'w-4 h-4') ?>
-                    <span>New Prescription</span>
-                </button>
+                <?php if (!$editing): ?>
+                    <button type="button" id="toggleRxFormBtn" class="btn-primary sm:shrink-0">
+                        <?= icon('plus', 'w-4 h-4') ?>
+                        <span>New Prescription</span>
+                    </button>
+                <?php endif; ?>
             </div>
 
             <?php if ($success !== null): ?>
@@ -303,13 +408,13 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php endif; ?>
 
             <!-- New Prescription Form Panel -->
-            <section id="rxFormSection" class="app-card rounded-3xl p-5 sm:p-7 <?= ($error === null && !empty($prescriptions)) ? 'hidden' : '' ?>">
+            <section id="rxFormSection" class="app-card rounded-3xl p-5 sm:p-7 <?= ($error === null && !$editing && (!empty($prescriptions) || $page > 1)) ? 'hidden' : '' ?>">
                 <div class="flex items-center justify-between mb-5">
                     <div>
-                        <h2 class="text-lg font-bold text-slate-900">Add prescription</h2>
-                        <p class="text-xs text-slate-500 mt-0.5">Scheduled medicines automatically appear on Today.</p>
+                        <h2 class="text-lg font-bold text-slate-900"><?= $editing ? 'Edit prescription' : 'Add prescription' ?></h2>
+                        <p class="text-xs text-slate-500 mt-0.5"><?= $editing ? 'Medicines you add here start today. The dose history is kept.' : 'Scheduled medicines automatically appear on Today.' ?></p>
                     </div>
-                    <?php if (!empty($prescriptions)): ?>
+                    <?php if (!empty($prescriptions) && !$editing): ?>
                         <button type="button" id="closeRxFormBtn" class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 text-slate-600" aria-label="Close form">
                             <?= icon('x', 'w-4 h-4') ?>
                         </button>
@@ -318,7 +423,8 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <form class="space-y-5" method="post" action="<?= e(appUrl('modules/prescriptions/add.php')) ?>" enctype="multipart/form-data">
                     <?= csrfField() ?>
-                    <input type="hidden" name="action" value="create">
+                    <input type="hidden" name="action" value="<?= $editing ? 'update' : 'create' ?>">
+                    <?php if ($editing): ?><input type="hidden" name="prescription_id" value="<?= $editId ?>"><?php endif; ?>
 
                     <div class="grid gap-4 sm:grid-cols-2">
                         <div>
@@ -332,7 +438,7 @@ require_once __DIR__ . '/../../includes/header.php';
                         </div>
                         <div>
                             <label for="rx-doc-name" class="mb-1.5 block text-sm font-medium text-slate-700">Doctor name (optional)</label>
-                            <input id="rx-doc-name" type="text" name="doctor_name" class="app-input" placeholder="If not listed above">
+                            <input id="rx-doc-name" type="text" name="doctor_name" maxlength="100" class="app-input" placeholder="If not listed above">
                         </div>
                         <div>
                             <label for="rx-member" class="mb-1.5 block text-sm font-medium text-slate-700">For</label>
@@ -358,6 +464,10 @@ require_once __DIR__ . '/../../includes/header.php';
                         </div>
                         <div>
                             <label for="rx-file" class="mb-1.5 block text-sm font-medium text-slate-700">Attachment (PDF or image, max 5MB)</label>
+                            <?php if ($editing && $editing['file_path']): ?>
+                                <p class="mb-2 text-xs text-slate-600"><a href="<?= e(attachmentUrl($editId, $editing['file_path'])) ?>" target="_blank" rel="noopener" class="font-semibold text-teal-700 underline">Current file</a> · <span>A new file replaces it.</span></p>
+                                <label class="mb-2 flex items-center gap-2 text-xs text-slate-700 min-h-[32px]"><input type="checkbox" name="remove_attachment" value="1" class="h-4 w-4 accent-teal-700"> <span>Remove the current file</span></label>
+                            <?php endif; ?>
                             <input id="rx-file" type="file" name="attachment" accept=".pdf,.jpg,.jpeg,.png,.webp" class="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-teal-800 hover:file:bg-teal-100">
                         </div>
                         <div class="sm:col-span-2">
@@ -377,8 +487,9 @@ require_once __DIR__ . '/../../includes/header.php';
                         <div id="medicineRows" class="space-y-3"></div>
                     </div>
 
-                    <div class="flex justify-end pt-2">
-                        <button type="submit" class="btn-primary w-full sm:w-auto sm:px-8">Save prescription</button>
+                    <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+                        <?php if ($editing): ?><a href="<?= e(appUrl('modules/prescriptions/add.php')) ?>" class="btn-secondary">Cancel</a><?php endif; ?>
+                        <button type="submit" id="rx-save" class="btn-primary w-full sm:w-auto sm:px-8"><?= $editing ? 'Save changes' : 'Save prescription' ?></button>
                     </div>
                 </form>
             </section>
@@ -387,7 +498,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <section class="app-card rounded-3xl p-4 sm:p-6">
                 <div class="flex items-center justify-between mb-4">
                     <h2 class="text-base font-bold text-slate-900">Recent prescriptions</h2>
-                    <span class="text-xs font-medium text-slate-400 tabular-nums"><?= count($prescriptions) ?></span>
+                    <?php if ($page > 1): ?><span class="text-xs font-medium text-slate-500">Page <?= $page ?></span><?php endif; ?>
                 </div>
 
                 <?php if (empty($prescriptions)): ?>
@@ -397,19 +508,21 @@ require_once __DIR__ . '/../../includes/header.php';
                         <?php foreach ($prescriptions as $prescription):
                             $rxId = (int) $prescription['id'];
                             $rxItems = $itemsByRx[$rxId] ?? [];
-                            $attachUrl = formatAttachmentUrl($prescription['file_path'] ?? '');
+                            $attachUrl = attachmentUrl($rxId, $prescription['file_path']);
                             $modalData = json_encode([
                                 'title' => (string) ($prescription['medication_name'] ?: 'Prescription Record'),
-                                'doctor' => (string) ($prescription['doctor_name'] ?: 'Not specified'),
+                                'doctor' => doctorLabel($prescription['doctor_name']),
                                 'patient' => (string) ($prescription['family_member_name'] ?: 'Myself'),
                                 'range' => $prescription['start_date'] . ' to ' . ($prescription['end_date'] ?: 'Ongoing'),
                                 'notes' => (string) ($prescription['notes'] ?? ''),
                                 'attachment' => $attachUrl,
                                 'file_type' => strtoupper((string) ($prescription['file_type'] ?? 'FILE')),
                                 'items' => array_map(static fn ($it) => [
+                                    'id' => (int) $it['id'],
+                                    'active' => !computeCourseDuration($it)['is_completed'],
                                     'name' => (string) $it['medicine_name'],
                                     'form' => (string) $it['form_type'],
-                                    'doses' => $it['morning_dose'] . ' - ' . $it['noon_dose'] . ' - ' . $it['night_dose'],
+                                    'doses' => dosePatternLabel($it),
                                     'timing' => (string) $it['timing'],
                                     'duration' => !empty($it['is_lifetime']) || ($it['duration_unit'] ?? '') === 'lifetime'
                                         ? 'Lifetime'
@@ -425,7 +538,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <div class="min-w-0">
                                         <p class="text-[15px] font-bold text-slate-900 truncate"><?= e($prescription['medication_name'] ?: 'Prescription Record') ?></p>
                                         <p class="mt-0.5 text-xs text-slate-500">
-                                            <?= !empty($prescription['doctor_name']) ? 'Dr. ' . e($prescription['doctor_name']) : 'Doctor unlisted' ?>
+                                            <?= e(doctorLabel($prescription['doctor_name'])) ?>
                                             · <?= e($prescription['family_member_name'] ?: 'Myself') ?>
                                         </p>
                                     </div>
@@ -443,6 +556,9 @@ require_once __DIR__ . '/../../includes/header.php';
                                         <button type="button" data-open-rx='<?= $modalData ?>' class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[38px] cursor-pointer">
                                             <?= icon('eye', 'w-3.5 h-3.5') ?> Details
                                         </button>
+                                        <a href="<?= e(appUrl('modules/prescriptions/add.php?edit=' . $rxId)) ?>" class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[38px]">
+                                            <?= icon('edit', 'w-3.5 h-3.5') ?> Edit
+                                        </a>
                                         <?php if ($attachUrl !== ''): ?>
                                             <a href="<?= e($attachUrl) ?>" target="_blank" rel="noopener" class="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 min-h-[38px]">
                                                 <?= icon('paperclip', 'w-3.5 h-3.5') ?> <?= e(strtoupper((string) ($prescription['file_type'] ?: 'File'))) ?>
@@ -462,6 +578,12 @@ require_once __DIR__ . '/../../includes/header.php';
                             </article>
                         <?php endforeach; ?>
                     </div>
+                <?php endif; ?>
+                <?php if ($page > 1 || $hasOlder): ?>
+                    <nav class="mt-4 flex justify-between gap-3" aria-label="Prescription pages">
+                        <?php if ($page > 1): ?><a class="btn-secondary" href="<?= e(appUrl('modules/prescriptions/add.php?page=' . ($page - 1))) ?>">Newer</a><?php else: ?><span></span><?php endif; ?>
+                        <?php if ($hasOlder): ?><a class="btn-secondary" href="<?= e(appUrl('modules/prescriptions/add.php?page=' . ($page + 1))) ?>">Older</a><?php endif; ?>
+                    </nav>
                 <?php endif; ?>
             </section>
         </div>
@@ -517,7 +639,9 @@ require_once __DIR__ . '/../../includes/header.php';
     });
   }
 
-  var INV_MEDS = <?= json_encode($inventoryMedicines) ?>;
+  var CSRF_TOKEN = <?= json_encode(csrfToken()) ?>;
+  var OLD = <?= json_encode($old, JSON_HEX_TAG) ?>;
+  var INV_MEDS = <?= json_encode($inventoryMedicines, JSON_HEX_TAG) ?>;
   var medicineIndex = 0;
   function escOpt(v) {
     return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -531,6 +655,7 @@ require_once __DIR__ . '/../../includes/header.php';
     }).join('');
     var rowHtml =
       '<div class="medicine-row rounded-2xl border border-slate-200 bg-slate-50/60 p-4">' +
+        '<input type="hidden" name="medicines[' + medicineIndex + '][item_id]">' +
         '<div class="flex items-center justify-between mb-3">' +
           '<h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Medicine ' + (medicineIndex + 1) + '</h4>' +
           '<button type="button" class="remove-row text-xs font-semibold text-rose-600 hover:underline min-h-[32px] px-2 cursor-pointer">Remove</button>' +
@@ -538,7 +663,7 @@ require_once __DIR__ . '/../../includes/header.php';
         '<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">' +
           '<div class="sm:col-span-2 lg:col-span-2">' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Name</label>' +
-            '<input type="text" name="medicines[' + medicineIndex + '][medicine_name]" class="app-input" data-catalog-input autocomplete="off" required placeholder="Search brand or generic...">' +
+            '<input type="text" name="medicines[' + medicineIndex + '][medicine_name]" maxlength="150" class="app-input" data-catalog-input autocomplete="off" required placeholder="Search brand or generic...">' +
           '</div>' +
           '<div>' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Form</label>' +
@@ -556,17 +681,35 @@ require_once __DIR__ . '/../../includes/header.php';
             '<label class="mb-1 block text-xs font-medium text-slate-600">Deduct stock from <span class="text-slate-400 font-normal">(link shared stock for Father &amp; Mother)</span></label>' +
             '<select name="medicines[' + medicineIndex + '][inventory_medicine_id]" class="app-input">' + invOpts + '</select>' +
           '</div>' +
-          '<div>' +
+          '<div class="sm:col-span-2 lg:col-span-3">' +
+            '<label class="mb-1 block text-xs font-medium text-slate-600">When</label>' +
+            '<select name="medicines[' + medicineIndex + '][dose_mode]" class="app-input rx-dose-mode">' +
+              '<option value="periods">Morning, noon, night</option><option value="times">Set times (every 6 or 8 hours...)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="rx-times-wrap hidden sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-200 bg-white p-3">' +
+            '<input type="hidden" name="medicines[' + medicineIndex + '][dose_times]" class="rx-dose-times">' +
+            '<div class="flex flex-wrap gap-2 mb-3">' +
+              [['Every 6 hours', '06:00,12:00,18:00,00:00'], ['Every 8 hours', '06:00,14:00,22:00'], ['Every 12 hours', '08:00,20:00'], ['4 times a day', '08:00,12:00,16:00,20:00']].map(function (q) {
+                return '<button type="button" class="rx-times-quick rounded-full border border-teal-200 bg-teal-50 px-3 min-h-[36px] text-xs font-semibold text-teal-800 cursor-pointer" data-times="' + q[1] + '">' + q[0] + '</button>';
+              }).join('') +
+            '</div>' +
+            '<div class="rx-times-list flex flex-wrap items-center gap-2"></div>' +
+            '<button type="button" class="rx-times-add mt-2 min-h-[40px] text-xs font-semibold text-teal-700 cursor-pointer">+ Add a time</button>' +
+            '<label class="mt-2 mb-1 block text-xs font-medium text-slate-600">Dose each time</label>' +
+            '<input type="text" name="medicines[' + medicineIndex + '][times_dose]" maxlength="50" class="app-input" placeholder="1 tab">' +
+          '</div>' +
+          '<div class="rx-period">' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Morning</label>' +
-            '<input type="text" name="medicines[' + medicineIndex + '][morning_dose]" class="app-input" placeholder="1 tab or 0">' +
+            '<input type="text" name="medicines[' + medicineIndex + '][morning_dose]" maxlength="50" class="app-input" placeholder="1 tab or 0">' +
           '</div>' +
-          '<div>' +
+          '<div class="rx-period">' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Noon</label>' +
-            '<input type="text" name="medicines[' + medicineIndex + '][noon_dose]" class="app-input" placeholder="0">' +
+            '<input type="text" name="medicines[' + medicineIndex + '][noon_dose]" maxlength="50" class="app-input" placeholder="0">' +
           '</div>' +
-          '<div>' +
+          '<div class="rx-period">' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Night</label>' +
-            '<input type="text" name="medicines[' + medicineIndex + '][night_dose]" class="app-input" placeholder="1 tab or 0">' +
+            '<input type="text" name="medicines[' + medicineIndex + '][night_dose]" maxlength="50" class="app-input" placeholder="1 tab or 0">' +
           '</div>' +
           '<div>' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">Meal Timing</label>' +
@@ -596,7 +739,35 @@ require_once __DIR__ . '/../../includes/header.php';
     medicineIndex++;
   }
 
+  // ── Doses at set times ─────────────────────────────────────────────────────
+  // The time boxes are only for choosing; a hidden field carries them as "06:00,14:00"
+  function addTimeBox(row, value) {
+    var box = document.createElement('span');
+    box.className = 'inline-flex items-center rounded-xl border border-slate-300 bg-white';
+    box.innerHTML = '<input type="time" aria-label="Time of the dose" class="rx-time bg-white rounded-xl px-2.5 min-h-[44px] text-base text-slate-900">' +
+      '<button type="button" class="rx-time-remove px-2.5 min-h-[44px] text-rose-600 cursor-pointer" aria-label="Remove time">&times;</button>';
+    box.firstChild.value = value;
+    row.querySelector('.rx-times-list').appendChild(box);
+  }
+  function saveTimes(row) {
+    var times = [].map.call(row.querySelectorAll('.rx-time'), function (i) { return i.value; });
+    row.querySelector('.rx-dose-times').value = times.filter(Boolean).join(',');
+  }
+  function showTimes(row, times) {
+    row.querySelector('.rx-times-list').innerHTML = '';
+    times.split(',').forEach(function (t) { addTimeBox(row, t); });
+    saveTimes(row);
+  }
+
   document.addEventListener('click', function (e) {
+    var timeBtn = e.target.closest('.rx-times-quick, .rx-times-add, .rx-time-remove');
+    if (timeBtn) {
+      var timeRow = timeBtn.closest('.medicine-row');
+      if (timeBtn.classList.contains('rx-times-quick')) showTimes(timeRow, timeBtn.getAttribute('data-times'));
+      else if (timeBtn.classList.contains('rx-times-add')) addTimeBox(timeRow, '');
+      else { timeBtn.parentNode.remove(); saveTimes(timeRow); }
+      return;
+    }
     var rm = e.target.closest('.remove-row');
     if (rm) {
       var rows = document.querySelectorAll('.medicine-row');
@@ -609,7 +780,7 @@ require_once __DIR__ . '/../../includes/header.php';
     if (trigger) {
       try {
         var d = JSON.parse(trigger.getAttribute('data-open-rx'));
-        document.getElementById('view-rx-meta').textContent = 'Dr. ' + d.doctor + ' · ' + d.patient;
+        document.getElementById('view-rx-meta').textContent = d.doctor +' · ' + d.patient;
         document.getElementById('view-rx-title').textContent = d.title;
         document.getElementById('view-rx-range').textContent = 'Schedule: ' + d.range;
 
@@ -627,6 +798,26 @@ require_once __DIR__ . '/../../includes/header.php';
             sub.textContent = it.form + ' · ' + it.doses + ' · ' + it.timing + ' · ' + it.duration;
             card.appendChild(title);
             card.appendChild(sub);
+            if (it.active) {
+              var form = document.createElement('form');
+              form.method = 'post';
+              form.setAttribute('data-confirm', 'Stop ' + it.name + ' from today? Its history is kept.');
+              form.setAttribute('data-confirm-title', 'Stop medicine');
+              form.setAttribute('data-confirm-button', 'Stop');
+              [['csrf_token', CSRF_TOKEN], ['action', 'stop_item'], ['item_id', it.id]].forEach(function (f) {
+                var input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = f[0];
+                input.value = f[1];
+                form.appendChild(input);
+              });
+              var stop = document.createElement('button');
+              stop.type = 'submit';
+              stop.className = 'mt-2 inline-flex items-center rounded-xl border border-rose-200 bg-white px-3 min-h-[40px] text-xs font-semibold text-rose-600 cursor-pointer';
+              stop.textContent = 'Stop this medicine';
+              form.appendChild(stop);
+              card.appendChild(form);
+            }
             list.appendChild(card);
           });
         } else {
@@ -658,6 +849,15 @@ require_once __DIR__ . '/../../includes/header.php';
   });
 
   document.addEventListener('change', function (e) {
+    var rxRow = e.target.closest('.medicine-row');
+    if (e.target.classList.contains('rx-dose-mode')) {
+      var byTime = e.target.value === 'times';
+      rxRow.querySelector('.rx-times-wrap').classList.toggle('hidden', !byTime);
+      rxRow.querySelectorAll('.rx-period').forEach(function (p) { p.classList.toggle('hidden', byTime); });
+      if (byTime && !rxRow.querySelector('.rx-time')) showTimes(rxRow, '06:00,14:00,22:00');
+    }
+    if (e.target.classList.contains('rx-time')) saveTimes(rxRow);
+    if (e.target.classList.contains('rx-dose-times') && e.target.value) showTimes(rxRow, e.target.value);
     if (e.target.classList.contains('rx-dur-unit')) {
       var row = e.target.closest('.medicine-row');
       if (row) {
@@ -698,6 +898,63 @@ require_once __DIR__ . '/../../includes/header.php';
     addBtn.addEventListener('click', addMedicineRow);
     addMedicineRow();
   }
+
+  if (OLD) {
+    var fill = function (name, value) {
+      var el = document.querySelector('#rxFormSection [name="' + name + '"]');
+      if (!el) return;
+      if (el.type === 'checkbox') el.checked = true;
+      else if (el.type !== 'file') el.value = value;
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    Object.keys(OLD).forEach(function (key) {
+      if (typeof OLD[key] === 'string' && key !== 'prescription_id') fill(key, OLD[key]);
+    });
+    Object.keys(OLD.medicines || {}).forEach(function (key, i) {
+      if (i > 0) addMedicineRow();
+      Object.keys(OLD.medicines[key]).forEach(function (field) {
+        fill('medicines[' + i + '][' + field + ']', OLD.medicines[key][field]);
+      });
+    });
+  }
+
+  // Phone photos are often 5-10 MB: make them smaller here, before the upload
+  function shrinkPhoto(file) {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 400 * 1024 || !window.createImageBitmap || !window.DataTransfer) {
+      return Promise.resolve(file);
+    }
+    return createImageBitmap(file, { imageOrientation: 'from-image' }).then(function (img) {
+      var scale = Math.min(1, 2000 / Math.max(img.width, img.height));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return new Promise(function (done) { canvas.toBlob(done, 'image/jpeg', 0.85); });
+    }).then(function (blob) {
+      return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+    }).catch(function () { return file; });
+  }
+
+  document.getElementById('rx-file').addEventListener('change', function () {
+    var input = this;
+    var file = input.files[0];
+    if (!file) return;
+    var save = document.getElementById('rx-save');
+    save.disabled = true;
+    shrinkPhoto(file).then(function (small) {
+      if (small.size > 5 * 1024 * 1024) {
+        input.value = '';
+        window.mmToast('This file is over 5MB. Take a smaller photo or a screenshot of it.', 'error');
+      } else if (small !== file) {
+        var data = new DataTransfer();
+        data.items.add(small);
+        input.files = data.files;
+      }
+    }).finally(function () { save.disabled = false; });
+  });
 })();
 </script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

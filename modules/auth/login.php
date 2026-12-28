@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/login_guard.php';
 
 if (isset($_GET['logout'])) {
     logoutUser();
@@ -26,20 +27,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             $pdo = getDbConnection();
-            $stmt = $pdo->prepare('SELECT id, name, role, password_hash FROM users WHERE email = ? LIMIT 1');
+            ensureCurrentSchema($pdo);
+            $stmt = $pdo->prepare('SELECT id, name, role, password_hash, is_active, language FROM users WHERE email = ? LIMIT 1');
             $stmt->execute([$email]);
             $user = $stmt->fetch();
+            $wait = loginGuardAttempt($pdo, $email);
 
-            if ($user && password_verify($password, (string) $user['password_hash'])) {
+            $correct = $wait === 0 && $user && password_verify($password, (string) $user['password_hash']);
+            if ($correct && (int) $user['is_active'] === 1) {
+                loginGuardClear($pdo, $email);
                 session_regenerate_id(true);
+                $_SESSION['password_mark'] = passwordMark((string) $user['password_hash']);
+                // The default admin password is written in the source code, so it must not stay on a live site
+                if (isProduction() && $password === 'admin123') {
+                    $_SESSION['must_change_password'] = true;
+                }
                 $_SESSION['user_id'] = (int) $user['id'];
                 $_SESSION['name'] = (string) $user['name'];
                 $_SESSION['role'] = (string) $user['role'];
-                header('Location: ' . appUrl('modules/dashboard/index.php'));
+                $pdo->prepare('UPDATE users SET last_login_at = NOW() WHERE id = ?')->execute([(int) $user['id']]);
+                syncLanguage($pdo, (int) $user['id'], (string) $user['language']);
+                $target = (string) ($_SESSION['after_login'] ?? '');
+                if (str_starts_with($target, 'admin/') && !isAdmin()) {
+                    $target = '';
+                }
+                unset($_SESSION['after_login']);
+                header('Location: ' . appUrl($target ?: 'modules/dashboard/index.php'));
                 exit;
             }
 
-            $error = 'Incorrect email address or password.';
+            if ($correct) {
+                $error = 'This account has been blocked. Please contact the administrator.';
+            } else {
+                $error = $wait > 0 ? loginGuardMessage($wait) : 'Incorrect email address or password.';
+            }
         } catch (Throwable $exception) {
             $error = userSafeError($exception, 'Sign in is temporarily unavailable. Please try again.');
         }
@@ -75,6 +96,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <div>
                 <label for="login-password" class="mb-1.5 block text-sm font-medium text-slate-700">Password</label>
                 <input id="login-password" type="password" name="password" autocomplete="current-password" class="app-input" placeholder="Enter your password" required>
+                <a href="<?= e(appUrl('modules/auth/forgot_password.php')) ?>" class="mt-1 inline-flex items-center min-h-[36px] text-sm font-semibold text-teal-700 hover:underline">Forgot password?</a>
             </div>
             <button type="submit" class="btn-primary w-full mt-2">
                 <span>Sign in</span>

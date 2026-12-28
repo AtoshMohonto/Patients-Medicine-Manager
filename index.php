@@ -6,7 +6,60 @@ if (isAuthenticated()) {
     exit;
 }
 
-$pageTitle = 'Care & Medication Management';
+$fullTitle = APP_SHORT_NAME . ' — Free Medicine Tracker & Dose Reminder for Families';
+$pageDescription = 'Tick off daily doses, get medicine alarms, track stock and expiry dates, and keep prescriptions for your whole family. Free, private, works on any phone.';
+$pagePath = '';
+
+$features = [
+    ['icon' => 'heart-pulse', 'title' => 'Daily dose checklist', 'desc' => 'See morning, noon and night doses in one place and tick each one off with a tap.'],
+    ['icon' => 'bell', 'title' => 'Dose alarms', 'desc' => 'Rings at the times you choose, also every 6 or 8 hours, and once more if a dose is still not marked as taken.'],
+    ['icon' => 'package', 'title' => 'Stock and expiry', 'desc' => 'Stock goes down as doses are taken. Low stock, expired medicines and opened eye drops are pointed out.'],
+    ['icon' => 'users', 'title' => 'Whole family', 'desc' => 'Separate schedules for parents, children and others, with stock they can share.'],
+    ['icon' => 'bell', 'title' => 'Family alerts', 'desc' => 'A son or daughter can be told when a parent misses a dose, after the parent invites them.'],
+    ['icon' => 'activity', 'title' => 'Blood pressure and sugar', 'desc' => 'Write down readings and see them as a chart.'],
+    ['icon' => 'file-text', 'title' => 'Prescriptions', 'desc' => 'Keep the doctor, the course length and a photo or PDF of every prescription together.'],
+    ['icon' => 'shopping-bag', 'title' => 'Pharmacy prices', 'desc' => 'Log what you paid and see which pharmacy sells a medicine for less.'],
+    ['icon' => 'calendar', 'title' => 'Refills and doctor visits', 'desc' => 'Reminders for refills and monthly injections, plus upcoming appointments.'],
+    ['icon' => 'printer', 'title' => 'Reports for the doctor', 'desc' => 'Print medicines, readings and test results, save them as PDF, or send a private link by WhatsApp.'],
+    ['icon' => 'download', 'title' => 'Your data stays yours', 'desc' => 'Download everything as a CSV file, bring in a medicine list from Excel, or delete your account.'],
+];
+$faqs = [
+    ['Is ' . APP_SHORT_NAME . ' free?', 'Yes. Creating an account and all features are free.'],
+    ['Does it work on my phone?', 'Yes. Open the site in the browser of any modern Android phone, iPhone or computer. You can also add it to the home screen, and it then opens like a normal app.'],
+    ['Can I manage medicines for my parents or children?', 'Yes. Add each person under Family Hub. Everyone gets their own schedule and history, and two people can use the same box of medicine as shared stock.'],
+    ['How do medicine reminders work?', 'You choose a time for morning, noon and night. The app rings when doses are due and again 15 minutes later if they are not marked as taken. If you allow notifications, they can also arrive while the app is closed.'],
+    ['Can my children know if I miss a medicine?', 'Yes. Invite them under Family Alerts. When a dose is not marked as taken after 30, 60 or 120 minutes, they are told. You can stop this at any time.'],
+    ['Is it available in Bangla?', 'Yes. Switch between English and Bangla with one tap. There is also a dark mode and larger text.'],
+    ['Who can see my health information?', 'Only you can open your records, unless you invite a relative to family alerts or send someone a report link. There are no ads and no tracking. The privacy policy explains what is stored and how to delete it.'],
+    ['Does it give medical advice?', 'No. It keeps records and reminds you. It does not check doses or drug interactions, so always follow your doctor or pharmacist.'],
+];
+$structuredData = [
+    '@context' => 'https://schema.org',
+    '@graph' => [
+        [
+            '@type' => 'WebApplication',
+            'name' => APP_SHORT_NAME,
+            'alternateName' => APP_NAME,
+            'url' => siteUrl(''),
+            'description' => $pageDescription,
+            'applicationCategory' => 'HealthApplication',
+            'operatingSystem' => 'Android, iOS, Windows, macOS, Linux',
+            'browserRequirements' => 'Requires a modern web browser',
+            'image' => siteUrl('assets/icons/icon-512.png'),
+            'inLanguage' => ['en', 'bn'],
+            'offers' => ['@type' => 'Offer', 'price' => '0', 'priceCurrency' => 'BDT'],
+            'featureList' => array_column($features, 'title'),
+        ],
+        [
+            '@type' => 'FAQPage',
+            'mainEntity' => array_map(static fn (array $faq): array => [
+                '@type' => 'Question',
+                'name' => $faq[0],
+                'acceptedAnswer' => ['@type' => 'Answer', 'text' => $faq[1]],
+            ], $faqs),
+        ],
+    ],
+];
 require_once __DIR__ . '/includes/header.php';
 ?>
 <main class="flex-1">
@@ -21,11 +74,11 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
 
                     <h1 class="mt-5 text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12]">
-                        Calm, effortless medication tracking for every day.
+                        Never lose track of a medicine again.
                     </h1>
 
                     <p class="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
-                        See today's doses at a glance, confirm intakes with a single tap, monitor stock and expiry dates, and organize prescriptions for yourself and your family.
+                        <?= e(APP_SHORT_NAME) ?> is a free medicine tracker for you and your family. Tick off today's doses, get an alarm when one is due, and know when stock runs low or a medicine expires.
                     </p>
 
                     <div class="mt-8 flex flex-col sm:flex-row gap-3">
@@ -41,7 +94,7 @@ require_once __DIR__ . '/includes/header.php';
                     <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-slate-500">
                         <span class="inline-flex items-center gap-1.5"><?= icon('check-circle', 'w-4 h-4 text-teal-600') ?> Installable on phone &amp; desktop</span>
                         <span class="inline-flex items-center gap-1.5"><?= icon('check-circle', 'w-4 h-4 text-teal-600') ?> Multi-member family support</span>
-                        <span class="inline-flex items-center gap-1.5"><?= icon('check-circle', 'w-4 h-4 text-teal-600') ?> Real-time dose tracking</span>
+                        <span class="inline-flex items-center gap-1.5"><?= icon('check-circle', 'w-4 h-4 text-teal-600') ?> No ads, no tracking</span>
                     </div>
                 </div>
 
@@ -51,7 +104,7 @@ require_once __DIR__ . '/includes/header.php';
                         <div>
                             <p class="text-[11px] font-semibold uppercase tracking-wider text-teal-200">Today's Progress</p>
                             <p class="mt-1 text-2xl font-bold tabular-nums">3 of 4 taken</p>
-                            <p class="mt-1 text-xs text-teal-100">Next dose at evening meal</p>
+                            <p class="mt-1 text-xs text-teal-100">Next dose tonight</p>
                         </div>
                         <div class="relative h-16 w-16 shrink-0 flex items-center justify-center">
                             <svg class="h-16 w-16 -rotate-90" viewBox="0 0 64 64" aria-hidden="true">
@@ -94,20 +147,12 @@ require_once __DIR__ . '/includes/header.php';
     <section class="py-12 sm:py-16 bg-white border-t border-slate-200/80">
         <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
             <div class="max-w-2xl">
-                <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Everything required for daily care</h2>
-                <p class="mt-2.5 text-sm sm:text-base text-slate-600">Built to be fast, readable, and calm on both desktop screens and phones.</p>
+                <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">What it does for you</h2>
+                <p class="mt-2.5 text-sm sm:text-base text-slate-600">One place for the medicines of the whole household.</p>
             </div>
 
             <div class="mt-8 grid gap-4 sm:gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 <?php
-                $features = [
-                    ['icon' => 'heart-pulse', 'title' => 'One-Tap Dose Tracker', 'desc' => 'Confirm morning, noon, and night doses split by meal timing with a live daily progress ring.'],
-                    ['icon' => 'file-text', 'title' => 'Prescription Records', 'desc' => 'Log multi-medicine plans linked to your doctor and store PDF or photo attachments securely.'],
-                    ['icon' => 'package', 'title' => 'Stock & Expiry Alerts', 'desc' => 'Spot low-stock items and expired medicines early with instant search and status filters.'],
-                    ['icon' => 'users', 'title' => 'Family Hub', 'desc' => 'Manage medications and prescriptions separately for parents, children, and dependents.'],
-                    ['icon' => 'stethoscope', 'title' => 'Doctor Directory', 'desc' => 'Keep attending specialists, contact numbers, and consultation notes linked to treatments.'],
-                    ['icon' => 'printer', 'title' => 'Printable Test Reports', 'desc' => 'Record lab test findings and export clean A4 reports ready for clinical visits.'],
-                ];
                 foreach ($features as $feature): ?>
                     <div class="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-5">
                         <span class="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-700 border border-teal-200/70">
@@ -121,11 +166,49 @@ require_once __DIR__ . '/includes/header.php';
         </div>
     </section>
 
-    <footer class="border-t border-slate-200/80 bg-[#f4f7f9] py-6">
-        <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <span><?= e(APP_NAME) ?></span>
-            <span>Designed for personal and family medication tracking</span>
+    <section class="py-12 sm:py-16 border-t border-slate-200/80">
+        <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+            <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Start in three steps</h2>
+            <ol class="mt-8 grid gap-6 sm:grid-cols-3">
+                <?php foreach ([
+                    ['Add your medicines', 'Type the name and how often you take it, for example 1-0-1 for morning and night.'],
+                    ['Choose your alarm times', 'Set a time for morning, noon and night, and allow notifications.'],
+                    ['Tap when taken', 'The dose is logged and the stock goes down by itself.'],
+                ] as $i => [$step, $text]): ?>
+                    <li class="flex gap-4">
+                        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-teal-700 text-sm font-bold text-white"><?= $i + 1 ?></span>
+                        <div>
+                            <h3 class="text-[15px] font-semibold text-slate-900"><?= e($step) ?></h3>
+                            <p class="mt-1 text-sm text-slate-600 leading-relaxed"><?= e($text) ?></p>
+                        </div>
+                    </li>
+                <?php endforeach; ?>
+            </ol>
         </div>
-    </footer>
+    </section>
+
+    <section class="py-12 sm:py-16 bg-white border-t border-slate-200/80">
+        <div class="max-w-3xl mx-auto px-4 sm:px-6">
+            <h2 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">Common questions</h2>
+            <div class="mt-6 divide-y divide-slate-200">
+                <?php foreach ($faqs as [$question, $answer]): ?>
+                    <details class="group">
+                        <summary class="flex items-center justify-between gap-4 py-4 min-h-[52px] cursor-pointer list-none text-[15px] font-semibold text-slate-900">
+                            <h3><?= e($question) ?></h3>
+                            <span class="shrink-0 text-slate-400 group-open:rotate-90 transition-transform"><?= icon('chevron-right', 'w-4 h-4') ?></span>
+                        </summary>
+                        <p class="pb-4 text-sm text-slate-600 leading-relaxed"><?= e($answer) ?></p>
+                    </details>
+                <?php endforeach; ?>
+            </div>
+            <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="btn-primary mt-8 w-full sm:w-auto sm:px-7">
+                <span>Create free account</span>
+                <?= icon('arrow-right', 'w-4 h-4') ?>
+            </a>
+        </div>
+    </section>
 </main>
-<?php require_once __DIR__ . '/includes/footer.php'; ?>
+<?php
+require __DIR__ . '/includes/public_footer.php';
+require_once __DIR__ . '/includes/footer.php';
+?>

@@ -22,30 +22,31 @@ if (mb_strlen($q) < 2) {
 try {
     $pdo = getDbConnection();
 
-    // Ensure starter catalog exists in local dev if table was just created
-    if (!isProduction()) {
-        seedMedicineCatalogIfEmpty($pdo);
+    // Fill the starter catalog on first use, on live hosting too
+    seedMedicineCatalogIfEmpty($pdo);
+
+    // Best matches first, one query each: names that start with the text come straight from an
+    // index, and the slow search in the middle of names only runs when those are too few.
+    $like = addcslashes($q, '%_\\');
+    $items = [];
+    foreach ([
+        ['brand_name LIKE ?', [$like . '%']],
+        ['generic_name LIKE ?', [$like . '%']],
+        ['brand_name LIKE ? OR generic_name LIKE ? OR manufacturer LIKE ?', array_fill(0, 3, '%' . $like . '%')],
+    ] as [$where, $params]) {
+        $stmt = $pdo->prepare(
+            "SELECT id, brand_name, generic_name, strength, form_type, manufacturer, unit_mrp, pack_info
+             FROM medicine_catalog WHERE {$where} ORDER BY brand_name, strength LIMIT 12"
+        );
+        $stmt->execute($params);
+        foreach ($stmt->fetchAll() as $row) {
+            $items[$row['id']] ??= $row;
+        }
+        if (count($items) >= 12) {
+            break;
+        }
     }
-
-    $prefix = $q . '%';
-    $contains = '%' . $q . '%';
-
-    $stmt = $pdo->prepare(
-        'SELECT id, brand_name, generic_name, strength, form_type, manufacturer, unit_mrp, pack_info
-         FROM medicine_catalog
-         WHERE brand_name LIKE ? OR generic_name LIKE ? OR manufacturer LIKE ?
-         ORDER BY
-           CASE
-             WHEN brand_name LIKE ? THEN 0
-             WHEN generic_name LIKE ? THEN 1
-             ELSE 2
-           END,
-           brand_name ASC,
-           strength ASC
-         LIMIT 12'
-    );
-    $stmt->execute([$contains, $contains, $contains, $prefix, $prefix]);
-    $items = $stmt->fetchAll();
+    $items = array_slice(array_values($items), 0, 12);
 
     // Normalize numeric MRP for clean JS handling
     foreach ($items as &$item) {

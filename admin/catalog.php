@@ -11,10 +11,20 @@ $success = null;
 
 function mapHeaderIndex(array $headers, array $candidates): ?int
 {
+    $normalized = [];
     foreach ($headers as $idx => $raw) {
-        $norm = strtolower(trim(preg_replace('/[^a-z0-9]+/i', '_', (string) $raw) ?? ''));
-        foreach ($candidates as $cand) {
-            if ($norm === $cand || str_contains($norm, $cand)) {
+        $normalized[$idx] = strtolower(trim(preg_replace('/[^a-z0-9]+/i', '_', (string) $raw) ?? '', '_'));
+    }
+    // Exact names win, so "generic_name" is never mistaken for "name"
+    foreach ($candidates as $cand) {
+        $idx = array_search($cand, $normalized, true);
+        if ($idx !== false) {
+            return $idx;
+        }
+    }
+    foreach ($candidates as $cand) {
+        foreach ($normalized as $idx => $norm) {
+            if ($cand !== 'name' && str_contains($norm, $cand)) {
                 return $idx;
             }
         }
@@ -68,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (!$handle) {
                         $error = 'Could not read the uploaded CSV file.';
                     } else {
-                        $headers = fgetcsv($handle);
+                        $headers = fgetcsv($handle, null, ',', '"', '');
                         if (!is_array($headers)) {
                             $error = 'CSV file appears empty.';
                         } else {
@@ -94,9 +104,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 $pdo->beginTransaction();
                                 try {
                                     if (!empty($_POST['replace_existing'])) {
-                                        $pdo->exec('TRUNCATE TABLE medicine_catalog');
+                                        // Not TRUNCATE: MySQL auto-commits it, so a failed import could not be rolled back
+                                        $pdo->exec('DELETE FROM medicine_catalog');
                                     }
-                                    while (($row = fgetcsv($handle)) !== false) {
+                                    while (($row = fgetcsv($handle, null, ',', '"', '')) !== false) {
                                         $brand = trim((string) ($row[$iBrand] ?? ''));
                                         if ($brand === '') continue;
 
@@ -162,10 +173,16 @@ require_once __DIR__ . '/../includes/header.php';
                     <h1 class="text-2xl font-bold tracking-tight text-slate-900">Medicine Catalog</h1>
                     <p class="mt-0.5 text-sm text-slate-500"><?= number_format($totalCatalog) ?> searchable items powering autocomplete suggestions and reference MRPs.</p>
                 </div>
-                <button type="button" data-open-modal="csv-import-modal" class="btn-primary sm:shrink-0">
-                    <?= icon('upload', 'w-4 h-4') ?>
-                    <span>Import CSV</span>
-                </button>
+                <div class="flex gap-2 sm:shrink-0">
+                    <a href="<?= e(appUrl('modules/data/export.php?type=catalog')) ?>" class="btn-secondary flex-1 sm:flex-none">
+                        <?= icon('download', 'w-4 h-4') ?>
+                        <span>Export CSV</span>
+                    </a>
+                    <button type="button" data-open-modal="csv-import-modal" class="btn-primary flex-1 sm:flex-none">
+                        <?= icon('upload', 'w-4 h-4') ?>
+                        <span>Import CSV</span>
+                    </button>
+                </div>
             </div>
 
             <?php if ($success !== null): ?>
@@ -187,15 +204,15 @@ require_once __DIR__ . '/../includes/header.php';
                 <form method="post" action="<?= e(appUrl('admin/catalog.php')) ?>" class="grid gap-3 sm:grid-cols-4">
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="add_single">
-                    <input type="text" name="brand_name" class="app-input" placeholder="Brand name *" required>
-                    <input type="text" name="generic_name" class="app-input" placeholder="Generic name">
-                    <input type="text" name="strength" class="app-input" placeholder="Strength (500mg)">
-                    <select name="form_type" class="app-input">
+                    <input type="text" name="brand_name" maxlength="150" class="app-input" placeholder="Brand name *" required>
+                    <input type="text" name="generic_name" maxlength="150" class="app-input" placeholder="Generic name">
+                    <input type="text" name="strength" maxlength="80" class="app-input" placeholder="Strength (500mg)">
+                    <select name="form_type" aria-label="Form" class="app-input">
                         <option>Tablet</option><option>Capsule</option><option>Syrup</option><option>Drops</option><option>Inhaler</option><option>Injection</option><option>Ointment</option>
                     </select>
-                    <input type="text" name="manufacturer" class="app-input" placeholder="Company">
+                    <input type="text" name="manufacturer" maxlength="150" class="app-input" placeholder="Company">
                     <input type="number" step="0.01" min="0" name="unit_mrp" class="app-input tabular-nums" placeholder="Unit MRP">
-                    <input type="text" name="pack_info" class="app-input" placeholder="Pack (Per tablet)">
+                    <input type="text" name="pack_info" maxlength="100" class="app-input" placeholder="Pack (Per tablet)">
                     <button type="submit" class="btn-primary">Add to Catalog</button>
                 </form>
             </section>
@@ -212,9 +229,9 @@ require_once __DIR__ . '/../includes/header.php';
                         <thead>
                             <tr class="border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
                                 <th class="pb-3 pr-3">Brand</th>
-                                <th class="pb-3 px-3">Generic</th>
-                                <th class="pb-3 px-3">Form</th>
-                                <th class="pb-3 px-3">Company</th>
+                                <th class="pb-3 px-3 hidden md:table-cell">Generic</th>
+                                <th class="pb-3 px-3 hidden md:table-cell">Form</th>
+                                <th class="pb-3 px-3 hidden md:table-cell">Company</th>
                                 <th class="pb-3 px-3">MRP</th>
                                 <th class="pb-3 pl-3 text-right">Action</th>
                             </tr>
@@ -222,17 +239,18 @@ require_once __DIR__ . '/../includes/header.php';
                         <tbody class="divide-y divide-slate-100">
                             <?php foreach ($entries as $item): ?>
                                 <tr class="hover:bg-slate-50/70">
-                                    <td class="py-2.5 pr-3 font-semibold text-slate-900"><?= e($item['brand_name']) ?> <span class="text-xs font-normal text-slate-500"><?= e($item['strength']) ?></span></td>
-                                    <td class="py-2.5 px-3 text-slate-600"><?= e($item['generic_name'] ?: '—') ?></td>
-                                    <td class="py-2.5 px-3 text-slate-600"><?= e($item['form_type']) ?></td>
-                                    <td class="py-2.5 px-3 text-slate-500"><?= e($item['manufacturer'] ?: '—') ?></td>
+                                    <td class="py-2.5 pr-3 font-semibold text-slate-900"><?= e($item['brand_name']) ?> <span class="text-xs font-normal text-slate-500"><?= e($item['strength']) ?></span>
+                                        <span class="block md:hidden text-xs font-normal text-slate-500"><?= e(implode(' · ', array_filter([$item['generic_name'], $item['form_type'], $item['manufacturer']]))) ?></span></td>
+                                    <td class="py-2.5 px-3 text-slate-600 hidden md:table-cell"><?= e($item['generic_name'] ?: '—') ?></td>
+                                    <td class="py-2.5 px-3 text-slate-600 hidden md:table-cell"><?= e($item['form_type']) ?></td>
+                                    <td class="py-2.5 px-3 text-slate-500 hidden md:table-cell"><?= e($item['manufacturer'] ?: '—') ?></td>
                                     <td class="py-2.5 px-3 font-semibold text-teal-800 tabular-nums"><?= $item['unit_mrp'] !== null ? number_format((float) $item['unit_mrp'], 2) : '—' ?></td>
                                     <td class="py-2.5 pl-3 text-right">
-                                        <form method="post" action="<?= e(appUrl('admin/catalog.php')) ?>" class="inline">
+                                        <form method="post" action="<?= e(appUrl('admin/catalog.php')) ?>" class="inline" data-confirm="Delete <?= e($item['brand_name']) ?> from the catalog?" data-confirm-title="Delete catalog entry">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="delete_entry">
                                             <input type="hidden" name="id" value="<?= (int) $item['id'] ?>">
-                                            <button type="submit" class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 cursor-pointer" title="Delete">
+                                            <button type="submit" class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 cursor-pointer" title="Delete">
                                                 <?= icon('trash', 'w-3.5 h-3.5') ?>
                                             </button>
                                         </form>

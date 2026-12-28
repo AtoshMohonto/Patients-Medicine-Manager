@@ -23,7 +23,7 @@ $stmt = $pdo->prepare('SELECT id, name FROM family_members WHERE user_id = ? ORD
 $stmt->execute([$userId]);
 $familyMembers = $stmt->fetchAll();
 
-$stmt = $pdo->prepare('SELECT id, medication_name, doctor_name FROM prescriptions WHERE user_id = ? ORDER BY created_at DESC');
+$stmt = $pdo->prepare('SELECT id, medication_name, doctor_name FROM prescriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC');
 $stmt->execute([$userId]);
 $prescriptions = $stmt->fetchAll();
 
@@ -35,6 +35,7 @@ $formData = [
     'dosage_strength' => (string) $medicine['dosage_strength'],
     'intake_frequency' => (string) $medicine['intake_frequency'],
     'stock_quantity' => (string) $medicine['stock_quantity'],
+    'low_stock_limit' => (string) ($medicine['low_stock_limit'] ?? ''),
     'expiry_date' => (string) ($medicine['expiry_date'] ?? ''),
     'start_date' => (string) ($medicine['start_date'] ?? date('Y-m-d')),
     'duration_value' => (string) ($medicine['duration_value'] ?? ''),
@@ -58,6 +59,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $formData['dosage_strength'] = trim((string) ($_POST['dosage_strength'] ?? ''));
         $formData['intake_frequency'] = trim((string) ($_POST['intake_frequency'] ?? ''));
         $formData['stock_quantity'] = (string) ((int) ($_POST['stock_quantity'] ?? 0));
+        $formData['low_stock_limit'] = trim((string) ($_POST['low_stock_limit'] ?? ''));
         $formData['expiry_date'] = trim((string) ($_POST['expiry_date'] ?? ''));
         $formData['start_date'] = trim((string) ($_POST['start_date'] ?? ''));
         $formData['duration_unit'] = trim((string) ($_POST['duration_unit'] ?? 'lifetime'));
@@ -99,6 +101,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
+        foreach (['start_date' => 'Start date', 'opened_date' => 'Opened date'] as $dateField => $dateLabel) {
+            if ($formData[$dateField] !== '' && validDate($formData[$dateField]) === null) {
+                $errors[] = $dateLabel . ' must be a valid date.';
+            }
+        }
+
         if (!in_array($formData['duration_unit'], $durationUnits, true)) {
             $formData['duration_unit'] = 'lifetime';
         }
@@ -127,6 +135,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'dosage_strength' => $formData['dosage_strength'],
                     'intake_frequency' => $formData['intake_frequency'],
                     'stock_quantity' => $stockQuantity,
+                    'low_stock_limit' => $formData['low_stock_limit'] === '' ? null : max(0, min(100000, (int) $formData['low_stock_limit'])),
                     'expiry_date' => $expiryDate !== '' ? $expiryDate : null,
                     'start_date' => $startDate,
                     'duration_value' => $durationValue,
@@ -189,7 +198,7 @@ require_once __DIR__ . '/../../includes/header.php';
                     <?= csrfField() ?>
                     <div>
                         <label for="med-name" class="mb-1.5 block text-sm font-medium text-slate-700">Medicine name</label>
-                        <input id="med-name" type="text" name="medicine_name" class="app-input" value="<?= e($formData['medicine_name']) ?>" required>
+                        <input id="med-name" type="text" name="medicine_name" maxlength="150" class="app-input" value="<?= e($formData['medicine_name']) ?>" required>
                     </div>
                     <div>
                         <label for="med-form" class="mb-1.5 block text-sm font-medium text-slate-700">Form</label>
@@ -201,16 +210,17 @@ require_once __DIR__ . '/../../includes/header.php';
                     </div>
                     <div>
                         <label for="med-strength" class="mb-1.5 block text-sm font-medium text-slate-700">Dosage strength</label>
-                        <input id="med-strength" type="text" name="dosage_strength" class="app-input" value="<?= e($formData['dosage_strength']) ?>" required>
+                        <input id="med-strength" type="text" name="dosage_strength" maxlength="50" class="app-input" value="<?= e($formData['dosage_strength']) ?>" required>
                     </div>
                     <div>
                         <label for="med-freq" class="mb-1.5 block text-sm font-medium text-slate-700">Intake frequency <span class="text-xs font-normal text-slate-400">(select or type)</span></label>
-                        <input id="med-freq" type="text" list="frequency-presets" name="intake_frequency" class="app-input" value="<?= e($formData['intake_frequency']) ?>" required>
+                        <input id="med-freq" type="text" list="frequency-presets" name="intake_frequency" maxlength="100" class="app-input" value="<?= e($formData['intake_frequency']) ?>" required>
                         <div class="mt-2 flex flex-wrap gap-1.5">
-                            <?php foreach (['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'Once a month'] as $chip): ?>
-                                <button type="button" onclick="document.getElementById('med-freq').value=this.textContent" class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 cursor-pointer"><?= e($chip) ?></button>
+                            <?php foreach (['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'As needed (PRN)', 'Once a month'] as $chip): ?>
+                                <button type="button" data-freq-val="<?= e($chip) ?>" onclick="document.getElementById('med-freq').value=this.getAttribute('data-freq-val')" class="freq-chip rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 cursor-pointer"><?= e($chip) ?></button>
                             <?php endforeach; ?>
                         </div>
+                        <p class="mt-1.5 text-[11px] text-slate-500">Morning-noon-night such as 1-0-1, &quot;Every 8 hours&quot;, or times such as 06:00, 14:00 put it on Today and in the alarms. For anything else, use a prescription or a reminder.</p>
                     </div>
 
                     <div class="sm:col-span-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
@@ -237,6 +247,10 @@ require_once __DIR__ . '/../../includes/header.php';
                         <input id="med-stock" type="number" name="stock_quantity" min="0" inputmode="numeric" class="app-input tabular-nums" value="<?= e($formData['stock_quantity']) ?>">
                     </div>
                     <div>
+                        <label for="med-low" class="mb-1.5 block text-sm font-medium text-slate-700">Low stock alert below</label>
+                        <input id="med-low" type="number" name="low_stock_limit" min="0" inputmode="numeric" class="app-input tabular-nums" value="<?= e($formData['low_stock_limit']) ?>" placeholder="<?= LOW_STOCK_DEFAULT ?>">
+                    </div>
+                    <div>
                         <label for="med-expiry" class="mb-1.5 block text-sm font-medium text-slate-700">Expiry date</label>
                         <input id="med-expiry" type="date" name="expiry_date" class="app-input" value="<?= e($formData['expiry_date']) ?>">
                     </div>
@@ -255,7 +269,7 @@ require_once __DIR__ . '/../../includes/header.php';
                             <option value="">None</option>
                             <?php foreach ($prescriptions as $prescription): ?>
                                 <option value="<?= (int) $prescription['id'] ?>" <?= (string) $prescription['id'] === $formData['prescription_id'] ? 'selected' : '' ?>>
-                                    <?= e($prescription['medication_name'] ?: 'Prescription #' . (int) $prescription['id']) ?><?= !empty($prescription['doctor_name']) ? ' — Dr. ' . e($prescription['doctor_name']) : '' ?>
+                                    <?= e($prescription['medication_name'] ?: 'Prescription #' . (int) $prescription['id']) ?><?= !empty($prescription['doctor_name']) ? ' — ' . e(doctorLabel($prescription['doctor_name'])) : '' ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>

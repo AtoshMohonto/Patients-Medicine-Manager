@@ -25,8 +25,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'delete') {
             $deleteId = (int) ($_POST['member_id'] ?? 0);
             if ($deleteId > 0) {
+                $files = prescriptionFiles($pdo, 'family_member_id = ? AND user_id = ?', [$deleteId, $userId]);
                 $stmt = $pdo->prepare('DELETE FROM family_members WHERE id = ? AND user_id = ?');
                 $stmt->execute([$deleteId, $userId]);
+                deleteUploadedFiles($files);
                 $success = 'Family member removed.';
             }
         } elseif ($action === 'update') {
@@ -38,7 +40,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($memberId > 0 && $name !== '' && $relationship !== '') {
                 $stmt = $pdo->prepare('UPDATE family_members SET name = ?, relationship = ?, date_of_birth = ?, notes = ? WHERE id = ? AND user_id = ?');
-                $stmt->execute([$name, $relationship, $dateOfBirth !== '' ? $dateOfBirth : null, $notes !== '' ? $notes : null, $memberId, $userId]);
+                $stmt->execute([$name, $relationship, validDate($dateOfBirth), $notes !== '' ? $notes : null, $memberId, $userId]);
                 setFlash('success', 'Profile updated.');
                 header('Location: ' . appUrl('modules/family/manage.php'));
                 exit;
@@ -52,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($name !== '' && $relationship !== '') {
                 $stmt = $pdo->prepare('INSERT INTO family_members (user_id, name, relationship, date_of_birth, notes) VALUES (?, ?, ?, ?, ?)');
-                $stmt->execute([$userId, $name, $relationship, $dateOfBirth !== '' ? $dateOfBirth : null, $notes !== '' ? $notes : null]);
+                $stmt->execute([$userId, $name, $relationship, validDate($dateOfBirth), $notes !== '' ? $notes : null]);
                 setFlash('success', 'Family member added.');
                 header('Location: ' . appUrl('modules/family/manage.php'));
                 exit;
@@ -111,11 +113,11 @@ require_once __DIR__ . '/../../includes/header.php';
                         <input type="hidden" name="member_id" value="<?= (int) $editMember['id'] ?>">
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Name</label>
-                            <input type="text" name="name" class="app-input" value="<?= e($editMember['name']) ?>" required>
+                            <input type="text" name="name" maxlength="100" class="app-input" value="<?= e($editMember['name']) ?>" required>
                         </div>
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Relationship</label>
-                            <input type="text" name="relationship" class="app-input" value="<?= e($editMember['relationship']) ?>" required>
+                            <input type="text" name="relationship" maxlength="50" class="app-input" value="<?= e($editMember['relationship']) ?>" required>
                         </div>
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Date of birth</label>
@@ -171,7 +173,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <a href="<?= e(appUrl('modules/family/manage.php?edit=' . (int) $fm['id'])) ?>" class="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]">
                                         <?= icon('edit', 'w-3.5 h-3.5') ?> Edit
                                     </a>
-                                    <form method="post" action="<?= e(appUrl('modules/family/manage.php')) ?>" data-confirm="Remove <?= e($fm['name']) ?> and their linked records?" data-confirm-title="Delete family member">
+                                    <form method="post" action="<?= e(appUrl('modules/family/manage.php')) ?>" data-confirm="Remove <?= e($fm['name']) ?> and all their medicines, prescriptions and dose history?" data-confirm-title="Delete family member">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete">
                                         <input type="hidden" name="member_id" value="<?= (int) $fm['id'] ?>">
@@ -204,12 +206,12 @@ require_once __DIR__ . '/../../includes/header.php';
             <input type="hidden" name="action" value="create">
             <div>
                 <label class="mb-1 block text-sm font-medium text-slate-700">Full name</label>
-                <input type="text" name="name" class="app-input" placeholder="e.g. Ayesha Rahman" required>
+                <input type="text" name="name" maxlength="100" class="app-input" placeholder="e.g. Ayesha Rahman" required>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Relationship</label>
-                    <input type="text" name="relationship" class="app-input" placeholder="Spouse, Parent, Child" required>
+                    <input type="text" name="relationship" maxlength="50" class="app-input" placeholder="Spouse, Parent, Child" required>
                 </div>
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Date of birth</label>

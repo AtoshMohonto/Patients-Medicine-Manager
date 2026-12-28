@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/reminders.php';
 requireAuth();
 
 $pdo = getDbConnection();
@@ -38,19 +39,6 @@ $repeatLabels = [
     'custom' => 'Custom days',
 ];
 
-function computeNextReminderDate(string $baseDate, string $interval, ?int $customDays): ?string
-{
-    $dt = DateTimeImmutable::createFromFormat('Y-m-d', $baseDate) ?: new DateTimeImmutable('today');
-    return match ($interval) {
-        'weekly' => $dt->modify('+7 days')->format('Y-m-d'),
-        'biweekly' => $dt->modify('+14 days')->format('Y-m-d'),
-        'monthly' => $dt->modify('+1 month')->format('Y-m-d'),
-        'quarterly' => $dt->modify('+3 months')->format('Y-m-d'),
-        'custom' => $dt->modify('+' . max(1, (int) ($customDays ?: 30)) . ' days')->format('Y-m-d'),
-        default => null,
-    };
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verifyCsrf()) {
         $error = 'Your session expired. Please refresh and try again.';
@@ -66,20 +54,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         } elseif ($action === 'complete') {
             $id = (int) ($_POST['reminder_id'] ?? 0);
-            $st = $pdo->prepare('SELECT * FROM medicine_reminders WHERE id = ? AND user_id = ? LIMIT 1');
-            $st->execute([$id, $userId]);
-            $rem = $st->fetch();
-            if ($rem) {
-                $nextDue = computeNextReminderDate((string) $rem['due_date'], (string) $rem['repeat_interval'], $rem['repeat_days'] !== null ? (int) $rem['repeat_days'] : null);
-                if ($nextDue !== null) {
-                    $up = $pdo->prepare('UPDATE medicine_reminders SET due_date = ?, last_completed_at = NOW(), status = "pending" WHERE id = ? AND user_id = ?');
-                    $up->execute([$nextDue, $id, $userId]);
-                    setFlash('success', "Marked bought. Next reminder set for {$nextDue}.");
-                } else {
-                    $up = $pdo->prepare('UPDATE medicine_reminders SET status = "completed", last_completed_at = NOW() WHERE id = ? AND user_id = ?');
-                    $up->execute([$id, $userId]);
-                    setFlash('success', 'Reminder marked completed.');
-                }
+            $message = completeReminder($pdo, $userId, $id);
+            if ($message !== null) {
+                setFlash('success', $message);
                 header('Location: ' . appUrl('modules/reminders/index.php'));
                 exit;
             }
@@ -87,6 +64,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $medIdRaw = trim((string) ($_POST['medicine_id'] ?? ''));
             $medicineId = $medIdRaw !== '' ? (int) $medIdRaw : null;
             $medicineName = trim((string) ($_POST['medicine_name'] ?? ''));
+            if (!in_array($medicineId, array_map('intval', array_column($medicines, 'id')), true)) {
+                $medicineId = null;
+            }
             if ($medicineId !== null && $medicineName === '') {
                 foreach ($medicines as $m) {
                     if ((int) $m['id'] === $medicineId) {
@@ -98,6 +78,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $fmRaw = trim((string) ($_POST['family_member_id'] ?? ''));
             $familyMemberId = $fmRaw !== '' ? (int) $fmRaw : null;
+            if (!in_array($familyMemberId, array_map('intval', array_column($familyMembers, 'id')), true)) {
+                $familyMemberId = null;
+            }
 
             $type = array_key_exists($_POST['reminder_type'] ?? '', $typeLabels) ? (string) $_POST['reminder_type'] : 'refill';
             $buyQty = trim((string) ($_POST['buy_quantity'] ?? '1')) ?: '1';
@@ -111,6 +94,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($medicineName === '') {
                 $error = 'Please enter the medicine or injection name.';
+            } elseif ($dueDate !== '' && validDate($dueDate) === null) {
+                $error = 'Please choose a valid due date.';
             } else {
                 $ins = $pdo->prepare(
                     'INSERT INTO medicine_reminders (user_id, family_member_id, medicine_id, medicine_name, reminder_type, buy_quantity, estimated_cost, due_date, repeat_interval, repeat_days, preferred_shop, status, notes)
@@ -228,7 +213,7 @@ require_once __DIR__ . '/../../includes/header.php';
                             $repLabel = $r['repeat_interval'] === 'custom'
                                 ? 'Every ' . max(1, (int) $r['repeat_days']) . 'd'
                                 : ($repeatLabels[$r['repeat_interval']] ?? 'One-time');
-                            $buyUrl = appUrl('modules/purchases/index.php' . ($r['medicine_id'] ? '?medicine_id=' . (int) $r['medicine_id'] : '') . ($r['preferred_shop'] ? ($r['medicine_id'] ? '&' : '?') . 'shop=' . rawurlencode((string) $r['preferred_shop']) : ''));
+                            $buyUrl = appUrl('modules/purchases/index.php?reminder=' . (int) $r['id']);
                             ?>
                             <article class="rounded-2xl border p-4 <?= $isDone ? 'border-slate-200/70 bg-slate-50/60 opacity-75' : ($isOverdue ? 'border-rose-200 bg-rose-50/40' : ($isSoon ? 'border-amber-200 bg-amber-50/35' : 'border-slate-200/90 bg-white')) ?>">
                                 <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
@@ -265,13 +250,13 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 <?= csrfField() ?>
                                                 <input type="hidden" name="action" value="complete">
                                                 <input type="hidden" name="reminder_id" value="<?= (int) $r['id'] ?>">
-                                                <button type="submit" class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 min-h-[40px] cursor-pointer">
+                                                <button type="submit" class="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 min-h-[40px] cursor-pointer">
                                                     <?= icon('check', 'w-3.5 h-3.5') ?>
                                                     <span><?= $r['repeat_interval'] !== 'once' ? 'Bought · Next Cycle' : 'Mark Bought' ?></span>
                                                 </button>
                                             </form>
                                             <a href="<?= e($buyUrl) ?>" class="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 min-h-[40px]">
-                                                <?= icon('shopping-bag', 'w-3.5 h-3.5') ?> Log Price
+                                                <?= icon('shopping-bag', 'w-3.5 h-3.5') ?> Bought + Log Price
                                             </a>
                                         <?php endif; ?>
                                     </div>
@@ -320,7 +305,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">Item / Injection name</label>
-                    <input id="rem-med-name" type="text" name="medicine_name" class="app-input" data-catalog-input autocomplete="off" placeholder="Search medicine or type injection..." required>
+                    <input id="rem-med-name" type="text" name="medicine_name" maxlength="150" class="app-input" data-catalog-input autocomplete="off" placeholder="Search medicine or type injection..." required>
                 </div>
             </div>
 
@@ -347,7 +332,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">How much to buy</label>
-                    <input type="text" name="buy_quantity" class="app-input" value="1" placeholder="e.g. 1 vial, 2 boxes, 30 tabs" required>
+                    <input type="text" name="buy_quantity" maxlength="80" class="app-input" value="1" placeholder="e.g. 1 vial, 2 boxes, 30 tabs" required>
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">Estimated cost (optional)</label>
@@ -377,7 +362,7 @@ require_once __DIR__ . '/../../includes/header.php';
 
             <div>
                 <label class="mb-1 block text-xs font-medium text-slate-600">Preferred pharmacy (optional)</label>
-                <input type="text" list="rem-shop-list" name="preferred_shop" class="app-input" placeholder="Choose or write shop name">
+                <input type="text" list="rem-shop-list" name="preferred_shop" maxlength="120" class="app-input" placeholder="Choose or write shop name">
                 <datalist id="rem-shop-list">
                     <?php foreach ($shops as $s): ?>
                         <option value="<?= e($s['name']) ?>"></option>

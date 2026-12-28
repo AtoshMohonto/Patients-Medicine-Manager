@@ -23,6 +23,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($resultId > 0) {
                 $del = $pdo->prepare('DELETE FROM test_results WHERE id = ? AND user_id = ?');
                 $del->execute([$resultId, $userId]);
+                // Drop the parent test once it has no results left
+                $pdo->prepare('DELETE FROM medical_tests WHERE user_id = ? AND id NOT IN (SELECT medical_test_id FROM test_results WHERE user_id = ?)')
+                    ->execute([$userId, $userId]);
                 $success = 'Test result deleted.';
             }
         } elseif ($action === 'create') {
@@ -42,6 +45,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if ($testName === '' || $resultName === '' || $resultValue === '') {
                 $error = 'Test group, parameter name, and result value are required.';
+            } elseif (validDate($resultDate) === null) {
+                $error = 'Please choose a valid result date.';
             } else {
                 $pdo->beginTransaction();
                 try {
@@ -209,26 +214,26 @@ require_once __DIR__ . '/../../includes/header.php';
             <input type="hidden" name="action" value="create">
             <div>
                 <label class="mb-1 block text-sm font-medium text-slate-700">Test category</label>
-                <input type="text" name="test_name" class="app-input" placeholder="e.g. Complete Blood Count (CBC)" required>
+                <input type="text" name="test_name" maxlength="150" class="app-input" placeholder="e.g. Complete Blood Count (CBC)" required>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Parameter</label>
-                    <input type="text" name="result_name" class="app-input" placeholder="e.g. Hemoglobin" required>
+                    <input type="text" name="result_name" maxlength="150" class="app-input" placeholder="e.g. Hemoglobin" required>
                 </div>
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Value</label>
-                    <input type="text" name="result_value" class="app-input tabular-nums" placeholder="e.g. 13.8" required>
+                    <input type="text" name="result_value" maxlength="150" class="app-input tabular-nums" placeholder="e.g. 13.8" required>
                 </div>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Unit</label>
-                    <input type="text" name="unit" class="app-input" placeholder="e.g. g/dL">
+                    <input type="text" name="unit" maxlength="50" class="app-input" placeholder="e.g. g/dL">
                 </div>
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Reference range</label>
-                    <input type="text" name="reference_range" class="app-input" placeholder="e.g. 12.0 - 16.0">
+                    <input type="text" name="reference_range" maxlength="100" class="app-input" placeholder="e.g. 12.0 - 16.0">
                 </div>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">

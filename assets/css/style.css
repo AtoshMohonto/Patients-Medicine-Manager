@@ -1,15 +1,100 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('../fonts/inter-latin.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: light;
   --mm-bg: #f4f7f9;
   --mm-surface: #ffffff;
   --mm-border: #e2e8f0;
+  --mm-border-strong: #cbd5e1;
   --mm-text: #0f172a;
-  --mm-muted: #64748b;
+  --mm-text-soft: #334155;
+  --mm-hint: #718096;
+  --mm-link: #0f766e;
+  --mm-soft: #f8fafc;
+  --chart-1: #2a78d6;
+  --chart-2: #c2410c;
   --mm-primary: #0f766e;
   --mm-primary-hover: #0d625b;
   --mm-primary-soft: #f0fdfa;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
+}
+
+@media screen {
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --mm-bg: #0a101c;
+    --mm-surface: #111a2b;
+    --mm-border: #2a3850;
+    --mm-border-strong: #3d4d68;
+    --mm-text: #f3f6fa;
+    --mm-text-soft: #d0dae6;
+    --mm-hint: #8494ab;
+    --mm-link: #5eead4;
+    --mm-soft: #18233a;
+    --mm-primary-soft: #042f2e;
+    --chart-1: #3987e5;
+    --chart-2: #d95926;
+  }
+}
+.theme-icon-light,
+html[data-theme="dark"] .theme-icon-dark {
+  display: none;
+}
+html[data-theme="dark"] .theme-icon-light {
+  display: inline;
+}
+
+/* Charts (includes/vitals.php) */
+.mm-chart { position: relative; height: 13rem; margin-top: 0.75rem; touch-action: pan-y; }
+.mm-chart-plot { position: absolute; inset: 0.75rem 3.25rem 1.75rem 2.25rem; }
+.mm-chart-plot > svg { width: 100%; height: 100%; overflow: visible; display: block; }
+.mm-chart path { vector-effect: non-scaling-stroke; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.mm-chart-grid { stroke: var(--mm-border); stroke-width: 1; }
+.mm-chart-line { stroke-width: 2; }
+.mm-chart-ring { stroke: var(--mm-surface); stroke-width: 12; }
+.mm-chart-dot { stroke-width: 8; }
+.mm-chart-y, .mm-chart-end, .mm-chart-x { position: absolute; font-size: 0.6875rem; line-height: 1; white-space: nowrap; color: var(--mm-text-soft); font-variant-numeric: tabular-nums; }
+.mm-chart-y { right: calc(100% + 0.625rem); transform: translateY(-50%); }
+.mm-chart-end { left: calc(100% + 0.5rem); transform: translateY(-50%); font-weight: 700; color: var(--mm-text); }
+.mm-chart-end svg { display: inline; vertical-align: baseline; }
+.mm-chart-x { top: calc(100% + 0.625rem); }
+.mm-chart-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--mm-hint); pointer-events: none; }
+.mm-chart-tip { position: absolute; top: 0; z-index: 1; padding: 0.5rem 0.625rem; border-radius: 0.75rem; border: 1px solid var(--mm-border-strong); background: var(--mm-surface); color: var(--mm-text); font-size: 0.75rem; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18); pointer-events: none; }
+.mm-chart-tip-row { display: flex; align-items: center; gap: 0.375rem; white-space: nowrap; }
+.mm-chart-tip-row span:last-child:not(:first-of-type) { margin-left: auto; font-weight: 700; }
+.mm-chart-tip-row i { width: 0.625rem; height: 0.1875rem; border-radius: 1px; }
+.mm-chart-cross[hidden], .mm-chart-tip[hidden] { display: none; }
+@media print { .print-keep { break-inside: avoid; } }
+
+/* Large text: everything sized in rem grows; small fixed sizes are raised here */
+html[data-text="large"] { font-size: 115%; }
+html[data-text="xlarge"] { font-size: 130%; }
+html:not([data-text="normal"]) .text-\[9px\],
+html:not([data-text="normal"]) .text-\[10px\],
+html:not([data-text="normal"]) .text-\[11px\] { font-size: 0.75rem; }
+html:not([data-text="normal"]) .text-\[13px\],
+html:not([data-text="normal"]) .text-\[14px\] { font-size: 0.875rem; }
+html:not([data-text="normal"]) .text-\[15px\] { font-size: 1rem; }
+html:not([data-text="normal"]) main .truncate { white-space: normal; overflow-wrap: anywhere; }
+html[data-text="xlarge"] .mobile-bottom-nav span { font-size: 0.6875rem; }
+@media (max-width: 639px) {
+  /* The medicine gets the full width; course length and status move below it */
+  html:not([data-text="normal"]) .dose-card { flex-wrap: wrap; }
+  html:not([data-text="normal"]) .dose-card > :last-child { flex: 1 0 100%; flex-direction: row; justify-content: space-between; align-items: center; }
+  html:not([data-text="normal"]) .share-buttons { grid-template-columns: minmax(0, 1fr); }
+  html:not([data-text="normal"]) .share-buttons > * { grid-column: auto; }
+}
+
+@media (max-width: 639px) {
+  /* The menu under "More" has the same button; the phone header needs the room */
+  .header-install { display: none !important; }
 }
 
 html {
@@ -33,7 +118,7 @@ body {
 /* Watch-app clean surface card */
 .app-card {
   background: var(--mm-surface);
-  border: 1px solid rgba(226, 232, 240, 0.9);
+  border: 1px solid var(--mm-border);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -16px rgba(15, 23, 42, 0.08);
 }
 
@@ -41,7 +126,7 @@ body {
   transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
 }
 .app-card-hover:hover {
-  border-color: #cbd5e1;
+  border-color: var(--mm-border-strong);
   box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08), 0 12px 28px -16px rgba(15, 118, 110, 0.16);
 }
 
@@ -56,15 +141,15 @@ body {
   width: 100%;
   min-height: 46px;
   border-radius: 14px;
-  border: 1px solid #cbd5e1;
-  background-color: #ffffff;
+  border: 1px solid var(--mm-border-strong);
+  background-color: var(--mm-surface);
   padding: 0.625rem 0.875rem;
   font-size: 0.9375rem;
-  color: #0f172a;
+  color: var(--mm-text);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .app-input::placeholder {
-  color: #94a3b8;
+  color: var(--mm-hint);
 }
 .app-input:focus {
   outline: none;
@@ -74,6 +159,69 @@ body {
 textarea.app-input {
   min-height: 92px;
   resize: vertical;
+}
+
+/* iPhones zoom into the page when a field with smaller text is tapped */
+@media (max-width: 767px) {
+  input, select, textarea {
+    font-size: max(16px, 1rem) !important;
+  }
+
+  /* Finger-sized quick choices */
+  .freq-chip {
+    min-height: 38px;
+    padding-left: 0.875rem;
+    padding-right: 0.875rem;
+  }
+}
+
+/* Visible focus for keyboard users */
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Privacy and terms pages */
+.legal-text {
+  color: var(--mm-text-soft);
+  line-height: 1.7;
+}
+.legal-text h1 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: var(--mm-text);
+}
+.legal-text h2 {
+  margin-top: 2rem;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--mm-text);
+}
+.legal-text p,
+.legal-text ul {
+  margin-top: 0.75rem;
+}
+.legal-text ul {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.legal-text li {
+  margin-top: 0.375rem;
+}
+.legal-text a {
+  color: var(--mm-link);
+  font-weight: 600;
+  text-decoration: underline;
 }
 
 /* Primary & secondary buttons */
@@ -107,9 +255,9 @@ textarea.app-input {
   gap: 0.5rem;
   min-height: 46px;
   border-radius: 14px;
-  background-color: #ffffff;
-  border: 1px solid #cbd5e1;
-  color: #1e293b;
+  background-color: var(--mm-surface);
+  border: 1px solid var(--mm-border-strong);
+  color: var(--mm-text);
   font-weight: 600;
   font-size: 0.9375rem;
   padding: 0.625rem 1.25rem;
@@ -117,8 +265,8 @@ textarea.app-input {
   cursor: pointer;
 }
 .btn-secondary:hover {
-  background-color: #f8fafc;
-  border-color: #94a3b8;
+  background-color: var(--mm-soft);
+  border-color: var(--mm-hint);
 }
 .btn-secondary:active {
   transform: scale(0.98);
@@ -137,8 +285,8 @@ textarea.app-input {
   width: 48px;
   height: 48px;
   border-radius: 9999px;
-  border: 2px solid #cbd5e1;
-  background-color: #ffffff;
+  border: 2px solid var(--mm-border-strong);
+  background-color: var(--mm-surface);
   color: transparent;
   display: inline-flex;
   align-items: center;
@@ -149,8 +297,8 @@ textarea.app-input {
 }
 .dose-check-btn:hover {
   border-color: #0f766e;
-  background-color: #f0fdfa;
-  color: #0f766e;
+  background-color: var(--mm-primary-soft);
+  color: var(--mm-link);
 }
 .dose-check-btn:active {
   transform: scale(0.92);
@@ -187,11 +335,13 @@ textarea.app-input {
   align-items: flex-end;
   justify-content: center;
   opacity: 0;
+  visibility: hidden; /* keeps closed windows out of keyboard and screen reader order */
   pointer-events: none;
-  transition: opacity 0.2s ease;
+  transition: opacity 0.2s ease, visibility 0.2s;
 }
 .modal-backdrop.is-open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 @media (min-width: 768px) {
@@ -206,7 +356,7 @@ textarea.app-input {
   max-width: 32rem;
   max-height: 88vh;
   overflow-y: auto;
-  background: #ffffff;
+  background: var(--mm-surface);
   border-radius: 28px 28px 0 0;
   padding: 1.25rem 1.25rem calc(1.5rem + var(--safe-bottom));
   box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.25);
@@ -249,7 +399,7 @@ textarea.app-input {
   }
 }
 .mm-toast {
-  background: #0f172a;
+  background: #1e293b;
   color: #ffffff;
   border-radius: 14px;
   padding: 0.75rem 1rem;

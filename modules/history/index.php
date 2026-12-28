@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/schedule.php';
 require_once __DIR__ . '/../medicines/medicine_db.php';
 
 requireAuth();
@@ -29,7 +30,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'log_past_dose') {
             $medName = trim((string) ($_POST['medication_name'] ?? ''));
             $medDate = trim((string) ($_POST['medication_date'] ?? $todayStr));
-            $period = in_array($_POST['dose_period'] ?? '', ['morning', 'afternoon', 'evening'], true) ? (string) $_POST['dose_period'] : 'morning';
+            $period = (string) ($_POST['dose_period'] ?? '');
+            if ($period === 'time') {
+                $period = parseDoseTimes((string) ($_POST['dose_time'] ?? ''))[0] ?? '';
+            }
             $fmRaw = (string) ($_POST['family_member_id'] ?? '');
             $fmId = $fmRaw === '' ? null : (int) $fmRaw;
             if ($fmId !== null && !in_array($fmId, $allowedFamilyIds, true)) $fmId = null;
@@ -38,22 +42,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $invId = !empty($_POST['inventory_medicine_id']) ? (int) $_POST['inventory_medicine_id'] : null;
             $deductNow = !empty($_POST['deduct_stock']) && $status === 'taken' && $invId !== null;
             $qty = max(1, (int) ($_POST['deduct_qty'] ?? 1));
+            $stockById = array_column($invMeds, 'stock_quantity', 'id');
+            if ($invId !== null && !isset($stockById[$invId])) {
+                $invId = null;
+                $deductNow = false;
+            }
 
             if ($medName === '') {
                 $error = 'Medicine name is required.';
+            } elseif (validDate($medDate) === null) {
+                $error = 'Please choose a valid date.';
+            } elseif (!isDosePeriod($period)) {
+                $error = 'Please choose the time of the dose.';
             } else {
                 $pdo->beginTransaction();
                 try {
-                    $check = $pdo->prepare('SELECT id, stock_deducted FROM daily_medications WHERE user_id = ? AND family_member_id <=> ? AND medication_name = ? AND dose_period = ? AND medication_date = ? LIMIT 1');
+                    $check = $pdo->prepare('SELECT id, stock_deducted, deduct_qty, inventory_medicine_id FROM daily_medications WHERE user_id = ? AND family_member_id <=> ? AND medication_name = ? AND dose_period = ? AND medication_date = ? LIMIT 1');
                     $check->execute([$userId, $fmId, $medName, $period, $medDate]);
                     $existing = $check->fetch();
 
                     $stockDeductedFlag = 0;
-                    if ($deductNow && (!$existing || (int) $existing['stock_deducted'] === 0)) {
+                    if ($existing && (int) $existing['stock_deducted'] === 1) {
+                        // Already deducted once: keep the original quantity and source so a delete restores exactly that.
+                        $stockDeductedFlag = 1;
+                        $qty = (int) $existing['deduct_qty'];
+                        $invId = $existing['inventory_medicine_id'];
+                    } elseif ($deductNow && (int) $stockById[$invId] > 0) {
+                        $qty = min($qty, (int) $stockById[$invId]);
                         adjustMedicineStock($invId, $userId, -$qty);
                         $stockDeductedFlag = 1;
-                    } elseif ($existing) {
-                        $stockDeductedFlag = (int) $existing['stock_deducted'];
                     }
 
                     if ($existing) {
@@ -112,8 +129,7 @@ $fromDate = match ($range) {
 };
 
 // Query dose logs
-$sql = 'SELECT dm.*, f.name AS family_member_name, m.is_shared AS inv_shared
-        FROM daily_medications dm
+$sql = ' FROM daily_medications dm
         LEFT JOIN family_members f ON f.id = dm.family_member_id
         LEFT JOIN medicines m ON m.id = dm.inventory_medicine_id
         WHERE dm.user_id = ? AND dm.medication_date >= ?';
@@ -125,6 +141,12 @@ if ($memberFilter === 'self') {
     $sql .= ' AND dm.family_member_id = ?';
     $params[] = (int) $memberFilter;
 }
+// Adherence compares against every scheduled dose, so it ignores the status/search filters below.
+$countSql = 'SELECT COUNT(*)' . $sql . ' AND dm.status = "taken"';
+$stmt = $pdo->prepare($countSql);
+$stmt->execute($params);
+$adherenceTaken = (int) $stmt->fetchColumn();
+
 if (in_array($statusFilter, ['taken', 'pending'], true)) {
     $sql .= ' AND dm.status = ?';
     $params[] = $statusFilter;
@@ -133,7 +155,12 @@ if ($search !== '') {
     $sql .= ' AND dm.medication_name LIKE ?';
     $params[] = '%' . $search . '%';
 }
-$sql .= ' ORDER BY dm.medication_date DESC, FIELD(dm.dose_period, "evening", "afternoon", "morning"), dm.updated_at DESC LIMIT 300';
+// Counted in SQL because the list below only shows the latest 300 rows
+$stmt = $pdo->prepare('SELECT COUNT(*)' . $sql . ' AND dm.status = "taken"');
+$stmt->execute($params);
+$takenCount = (int) $stmt->fetchColumn();
+
+$sql = 'SELECT dm.*, f.name AS family_member_name, m.is_shared AS inv_shared' . $sql . ' ORDER BY dm.medication_date DESC, CASE dm.dose_period WHEN "morning" THEN "08:00" WHEN "afternoon" THEN "13:00" WHEN "evening" THEN "20:00" ELSE dm.dose_period END DESC, dm.updated_at DESC LIMIT 300';
 
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
@@ -141,67 +168,34 @@ $logs = $stmt->fetchAll();
 
 // Group dose logs by date
 $groupedLogs = [];
-$takenCount = 0;
 foreach ($logs as $l) {
     $groupedLogs[$l['medication_date']][] = $l;
-    if ($l['status'] === 'taken') $takenCount++;
 }
 
 // Load courses (active + completed) and detect prior-start items
-$stmt = $pdo->prepare(
-    'SELECT pi.*, p.doctor_name, f.name AS family_member_name
-     FROM prescription_items pi
-     LEFT JOIN prescriptions p ON p.id = pi.prescription_id
-     LEFT JOIN family_members f ON f.id = pi.family_member_id
-     WHERE pi.user_id = ?
-     ORDER BY pi.start_date DESC'
-);
-$stmt->execute([$userId]);
-$courses = $stmt->fetchAll();
+$courses = dailyScheduleItems($pdo, $userId);
 
 $hasPriorStarted = false;
 $activeCoursesCount = 0;
 $earliestTracking = null;
-$expectedTrackedDoses = 0;
+$expectedTrackedDoses = expectedDoses($courses, $fromDate, $memberFilter);
 
 foreach ($courses as &$c) {
     $dur = computeCourseDuration($c, $today);
     $c['duration_info'] = $dur;
     if (!$dur['is_completed']) $activeCoursesCount++;
 
-    $trackStartRaw = !empty($c['tracking_start_date']) ? (string) $c['tracking_start_date'] : (string) substr((string) $c['created_at'], 0, 10);
-    $c['effective_tracking_start'] = max((string) $c['start_date'], $trackStartRaw);
-    if ((string) $c['start_date'] < $trackStartRaw) {
+    $c['effective_tracking_start'] = trackingStart($c);
+    if ((string) $c['start_date'] < $c['effective_tracking_start']) {
         $hasPriorStarted = true;
     }
     if ($earliestTracking === null || $c['effective_tracking_start'] < $earliestTracking) {
         $earliestTracking = $c['effective_tracking_start'];
     }
-
-    // Fair adherence denominator: count ONLY days from MAX(fromDate, effective_tracking_start) to today (or end_date)
-    if ($memberFilter === 'self' && $c['family_member_id'] !== null) continue;
-    if ($memberFilter !== 'all' && $memberFilter !== 'self' && (int) $c['family_member_id'] !== (int) $memberFilter) continue;
-
-    $dosesPerDay = 0;
-    if (!empty($c['morning_dose']) && $c['morning_dose'] !== '0') $dosesPerDay++;
-    if (!empty($c['noon_dose']) && $c['noon_dose'] !== '0') $dosesPerDay++;
-    if (!empty($c['night_dose']) && $c['night_dose'] !== '0') $dosesPerDay++;
-
-    $winStart = max($fromDate, $c['effective_tracking_start']);
-    $winEnd = $todayStr;
-    if (!$dur['is_lifetime'] && !empty($dur['end_date']) && $dur['end_date'] < $winEnd) {
-        $winEnd = $dur['end_date'];
-    }
-    if ($dosesPerDay > 0 && $winStart <= $winEnd) {
-        $ds = DateTimeImmutable::createFromFormat('Y-m-d', $winStart) ?: $today;
-        $de = DateTimeImmutable::createFromFormat('Y-m-d', $winEnd) ?: $today;
-        $numDays = (int) $ds->diff($de)->format('%a') + 1;
-        $expectedTrackedDoses += ($numDays * $dosesPerDay);
-    }
 }
 unset($c);
 
-$adherencePct = $expectedTrackedDoses > 0 ? min(100, (int) round(($takenCount / $expectedTrackedDoses) * 100)) : ($takenCount > 0 ? 100 : null);
+$adherencePct = adherencePercent($adherenceTaken, $expectedTrackedDoses);
 
 // Load purchases in window
 $stmt = $pdo->prepare('SELECT * FROM medicine_purchases WHERE user_id = ? AND purchase_date >= ? ORDER BY purchase_date DESC, created_at DESC LIMIT 100');
@@ -212,7 +206,6 @@ foreach ($purchaseHistory as $ph) {
     $spentTotal += (float) $ph['total_price'];
 }
 
-$periodLabels = ['morning' => 'Morning', 'afternoon' => 'Noon', 'evening' => 'Night'];
 $pageTitle = 'Medicine History';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
@@ -282,7 +275,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php if ($hasPriorStarted): ?>
                 <div class="flex items-start gap-2.5 rounded-2xl border border-teal-200/80 bg-teal-50/60 px-4 py-3 text-xs text-teal-900">
                     <?= icon('check-circle', 'w-4 h-4 text-teal-700 shrink-0 mt-0.5') ?>
-                    <span>Some medicines were started before you began using MedManager. Days before each medicine's tracking start date (earliest: <strong><?= e($earliestTracking) ?></strong>) are <strong>not counted as missed</strong>. You can optionally add past records using <strong>Log Past Dose</strong>.</span>
+                    <span>Some medicines were started before you began using <?= e(APP_SHORT_NAME) ?>. Days before each medicine's tracking start date (earliest: <strong><?= e($earliestTracking) ?></strong>) are <strong>not counted as missed</strong>. You can optionally add past records using <strong>Log Past Dose</strong>.</span>
                 </div>
             <?php endif; ?>
 
@@ -292,12 +285,12 @@ require_once __DIR__ . '/../../includes/header.php';
                     <?php
                     $tabs = [
                         'doses' => 'Dose Log',
-                        'courses' => 'Courses & Prescriptions',
+                        'courses' => 'Medicine Courses',
                         'purchases' => 'Buy History',
                     ];
                     foreach ($tabs as $tKey => $tLabel):
                         $isActive = $activeTab === $tKey;
-                        $href = appUrl('modules/history/index.php?tab=' . $tKey . '&range=' . urlencode($range) . '&member=' . urlencode($memberFilter));
+                        $href = appUrl('modules/history/index.php?tab=' . $tKey . '&range=' . urlencode($range) . '&member=' . urlencode($memberFilter) . '&status=' . urlencode($statusFilter) . '&q=' . urlencode($search));
                         ?>
                         <a href="<?= e($href) ?>" class="shrink-0 rounded-full px-4 py-2 text-xs font-semibold min-h-[38px] inline-flex items-center transition <?= $isActive ? 'bg-slate-900 text-white' : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300' ?>">
                             <?= e($tLabel) ?>
@@ -307,25 +300,28 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <form method="get" action="<?= e(appUrl('modules/history/index.php')) ?>" class="grid gap-2.5 sm:grid-cols-4">
                     <input type="hidden" name="tab" value="<?= e($activeTab) ?>">
-                    <select name="range" onchange="this.form.submit()" class="app-input text-xs font-semibold">
+                    <select name="range" aria-label="Period" onchange="this.form.submit()" class="app-input text-xs font-semibold">
                         <option value="7" <?= $range === '7' ? 'selected' : '' ?>>Last 7 days</option>
                         <option value="30" <?= $range === '30' ? 'selected' : '' ?>>Last 30 days</option>
                         <option value="90" <?= $range === '90' ? 'selected' : '' ?>>Last 90 days</option>
                         <option value="all" <?= $range === 'all' ? 'selected' : '' ?>>All time</option>
                     </select>
-                    <select name="member" onchange="this.form.submit()" class="app-input text-xs font-semibold">
+                    <select name="member" aria-label="Person" onchange="this.form.submit()" class="app-input text-xs font-semibold">
                         <option value="all" <?= $memberFilter === 'all' ? 'selected' : '' ?>>Everyone</option>
                         <option value="self" <?= $memberFilter === 'self' ? 'selected' : '' ?>>Myself</option>
                         <?php foreach ($familyMembers as $m): ?>
                             <option value="<?= (int) $m['id'] ?>" <?= (string) $m['id'] === $memberFilter ? 'selected' : '' ?>><?= e($m['name']) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <select name="status" onchange="this.form.submit()" class="app-input text-xs font-semibold">
+                    <select name="status" aria-label="Status" onchange="this.form.submit()" class="app-input text-xs font-semibold">
                         <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>All statuses</option>
                         <option value="taken" <?= $statusFilter === 'taken' ? 'selected' : '' ?>>Taken only</option>
                         <option value="pending" <?= $statusFilter === 'pending' ? 'selected' : '' ?>>Pending only</option>
                     </select>
-                    <input type="search" name="q" value="<?= e($search) ?>" placeholder="Search medicine..." class="app-input text-xs">
+                    <div class="flex gap-2">
+                        <input type="search" name="q" value="<?= e($search) ?>" placeholder="Search medicine..." aria-label="Search medicine" class="app-input text-xs min-w-0">
+                        <button type="submit" class="btn-secondary shrink-0 px-3.5" aria-label="Search"><?= icon('search', 'w-4 h-4') ?></button>
+                    </div>
                 </form>
             </section>
 
@@ -351,7 +347,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <div class="space-y-2">
                                         <?php foreach ($dayRows as $row):
                                             $isTaken = $row['status'] === 'taken';
-                                            $pLabel = $periodLabels[$row['dose_period']] ?? ucfirst((string) $row['dose_period']);
+                                            $pLabel = dosePeriodLabel((string) $row['dose_period']);
                                             $timeLogged = !empty($row['updated_at']) ? date('h:i A', strtotime((string) $row['updated_at'])) : '';
                                             ?>
                                             <div class="flex items-center justify-between gap-3 rounded-2xl border <?= $isTaken ? 'border-emerald-200/70 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/50' ?> p-3.5">
@@ -397,7 +393,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php if ($activeTab === 'courses'): ?>
                 <section class="app-card rounded-3xl p-4 sm:p-6">
                     <?php if (empty($courses)): ?>
-                        <p class="py-8 text-center text-sm text-slate-500">No prescribed courses recorded yet.</p>
+                        <p class="py-8 text-center text-sm text-slate-500">No daily medicines recorded yet.</p>
                     <?php else: ?>
                         <div class="space-y-2.5">
                             <?php foreach ($courses as $c):
@@ -415,10 +411,10 @@ require_once __DIR__ . '/../../includes/header.php';
                                             <?php endif; ?>
                                         </p>
                                         <p class="mt-0.5 text-xs text-slate-500">
-                                            <?= e($c['form_type']) ?> · <?= e($c['morning_dose'] . '-' . $c['noon_dose'] . '-' . $c['night_dose']) ?> · <?= e($c['timing']) ?> · <?= e($c['family_member_name'] ?: 'Myself') ?>
+                                            <?= e($c['form_type']) ?> · <?= e(dosePatternLabel($c)) ?> · <?= e($c['timing']) ?> · <?= e($c['family_member_name'] ?: 'Myself') ?>
                                         </p>
                                         <p class="mt-0.5 text-[11px] text-slate-400">
-                                            Started <?= e($c['start_date']) ?> · Tracked since <?= e($c['effective_tracking_start']) ?><?= !empty($c['doctor_name']) ? ' · Dr. ' . e($c['doctor_name']) : '' ?>
+                                            Started <?= e($c['start_date']) ?> · Tracked since <?= e($c['effective_tracking_start']) ?><?= !empty($c['doctor_name']) ? ' · ' . e(doctorLabel($c['doctor_name'])) : '' ?>
                                         </p>
                                     </div>
                                     <span class="self-start sm:self-center shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold <?= $dur['is_lifetime'] ? 'bg-teal-50 border border-teal-200 text-teal-800' : ($dur['is_completed'] ? 'bg-emerald-50 text-emerald-700' : 'bg-white border border-slate-200 text-slate-700') ?>">
@@ -495,11 +491,13 @@ require_once __DIR__ . '/../../includes/header.php';
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">Time period</label>
-                    <select name="dose_period" class="app-input">
+                    <select id="past-period" name="dose_period" class="app-input">
                         <option value="morning">Morning</option>
                         <option value="afternoon">Noon</option>
                         <option value="evening">Night</option>
+                        <option value="time">Set time</option>
                     </select>
+                    <input id="past-time" type="time" name="dose_time" class="app-input mt-2 hidden" aria-label="Time of the dose">
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">For</label>
@@ -538,6 +536,12 @@ require_once __DIR__ . '/../../includes/header.php';
 </div>
 <script>
 (function () {
+  var period = document.getElementById('past-period');
+  var time = document.getElementById('past-time');
+  period.addEventListener('change', function () {
+    time.classList.toggle('hidden', period.value !== 'time');
+    time.required = period.value === 'time';
+  });
   var sel = document.getElementById('past-inv-sel');
   var nm = document.getElementById('past-med-name');
   if (sel && nm) {

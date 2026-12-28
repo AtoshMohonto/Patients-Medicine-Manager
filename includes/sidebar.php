@@ -5,10 +5,17 @@ $isPrescriptions = str_contains($requestUri, '/modules/prescriptions/');
 $isMedicines = str_contains($requestUri, '/modules/medicines/');
 $isPurchases = str_contains($requestUri, '/modules/purchases/');
 $isReminders = str_contains($requestUri, '/modules/reminders/');
+$isAlarms = str_contains($requestUri, '/modules/alarms/');
 $isHistory = str_contains($requestUri, '/modules/history/');
+$isAppointments = str_contains($requestUri, '/modules/appointments/');
 $isFamily = str_contains($requestUri, '/modules/family/');
 $isDoctors = str_contains($requestUri, '/modules/doctors/');
 $isTests = str_contains($requestUri, '/modules/tests/');
+$isData = str_contains($requestUri, '/modules/data/');
+$isVitals = str_contains($requestUri, '/modules/vitals/');
+$isReports = str_contains($requestUri, '/modules/reports/');
+$isAlerts = str_contains($requestUri, '/modules/family/alerts');
+$isSettings = str_contains($requestUri, '/modules/settings/');
 $isAdminPage = str_contains($requestUri, '/admin/');
 
 $desktopNav = [
@@ -17,10 +24,16 @@ $desktopNav = [
     ['label' => 'Prescriptions', 'href' => appUrl('modules/prescriptions/add.php'), 'icon' => 'file-text', 'active' => $isPrescriptions],
     ['label' => 'Buying & Prices', 'href' => appUrl('modules/purchases/index.php'), 'icon' => 'shopping-bag', 'active' => $isPurchases],
     ['label' => 'Reminders', 'href' => appUrl('modules/reminders/index.php'), 'icon' => 'bell', 'active' => $isReminders],
-    ['label' => 'History', 'href' => appUrl('modules/history/index.php'), 'icon' => 'clock', 'active' => $isHistory],
+    ['label' => 'Dose Alarms', 'href' => appUrl('modules/alarms/index.php'), 'icon' => 'clock', 'active' => $isAlarms],
+    ['label' => 'BP & Sugar', 'href' => appUrl('modules/vitals/index.php'), 'icon' => 'activity', 'active' => $isVitals],
+    ['label' => 'Doctor Report', 'href' => appUrl('modules/reports/index.php'), 'icon' => 'share', 'active' => $isReports],
+    ['label' => 'History', 'href' => appUrl('modules/history/index.php'), 'icon' => 'repeat', 'active' => $isHistory],
     ['label' => 'Doctors', 'href' => appUrl('modules/doctors/manage.php'), 'icon' => 'stethoscope', 'active' => $isDoctors],
-    ['label' => 'Family Hub', 'href' => appUrl('modules/family/manage.php'), 'icon' => 'users', 'active' => $isFamily],
+    ['label' => 'Appointments', 'href' => appUrl('modules/appointments/index.php'), 'icon' => 'calendar', 'active' => $isAppointments],
+    ['label' => 'Family Hub', 'href' => appUrl('modules/family/manage.php'), 'icon' => 'users', 'active' => $isFamily && !$isAlerts],
+    ['label' => 'Family Alerts', 'href' => appUrl('modules/family/alerts.php'), 'icon' => 'heart-pulse', 'active' => $isAlerts],
     ['label' => 'Test Reports', 'href' => appUrl('modules/tests/print_report.php'), 'icon' => 'printer', 'active' => $isTests],
+    ['label' => 'Import & Export', 'href' => appUrl('modules/data/index.php'), 'icon' => 'download', 'active' => $isData],
 ];
 ?>
 
@@ -44,16 +57,20 @@ $desktopNav = [
             <div>
                 <p class="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Administration</p>
                 <div class="space-y-1">
-                    <a href="<?= e(appUrl('admin/index.php')) ?>"
-                       class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition <?= ($isAdminPage && !str_contains($requestUri, 'catalog.php')) ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900' ?>">
-                        <span class="<?= ($isAdminPage && !str_contains($requestUri, 'catalog.php')) ? 'text-teal-300' : 'text-slate-400' ?>"><?= icon('shield', 'w-[18px] h-[18px]') ?></span>
-                        <span>Overview</span>
-                    </a>
-                    <a href="<?= e(appUrl('admin/catalog.php')) ?>"
-                       class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition <?= str_contains($requestUri, 'catalog.php') ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900' ?>">
-                        <span class="<?= str_contains($requestUri, 'catalog.php') ? 'text-teal-300' : 'text-slate-400' ?>"><?= icon('tag', 'w-[18px] h-[18px]') ?></span>
-                        <span>Medicine Catalog</span>
-                    </a>
+                    <?php
+                    $adminScript = $isAdminPage ? basename((string) $_SERVER['SCRIPT_NAME']) : '';
+                    foreach ([
+                        ['index.php', 'Dashboard', 'shield'],
+                        ['users.php', 'User Management', 'users'],
+                        ['catalog.php', 'Medicine Catalog', 'tag'],
+                    ] as [$adminFile, $adminLabel, $adminIcon]):
+                        $adminActive = $adminScript === $adminFile; ?>
+                        <a href="<?= e(appUrl('admin/' . $adminFile)) ?>"
+                           class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition <?= $adminActive ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900' ?>">
+                            <span class="<?= $adminActive ? 'text-teal-300' : 'text-slate-400' ?>"><?= icon($adminIcon, 'w-[18px] h-[18px]') ?></span>
+                            <span><?= e($adminLabel) ?></span>
+                        </a>
+                    <?php endforeach; ?>
                 </div>
             </div>
         <?php endif; ?>
@@ -61,12 +78,15 @@ $desktopNav = [
         <div class="mt-auto pt-4 border-t border-slate-100">
             <div class="rounded-2xl bg-slate-50 border border-slate-200/70 p-3.5">
                 <p class="text-xs font-semibold text-slate-800">Install on device</p>
-                <p class="mt-1 text-xs text-slate-500 leading-relaxed">Add MedManager to your home screen for one-tap access.</p>
+                <p class="mt-1 text-xs text-slate-500 leading-relaxed">Add <?= e(APP_SHORT_NAME) ?> to your home screen for one-tap access.</p>
                 <button type="button" data-pwa-install class="hidden mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition">
                     <?= icon('download', 'w-3.5 h-3.5') ?>
                     <span>Install App</span>
                 </button>
             </div>
+            <p class="mt-3 px-1 text-xs text-slate-500">
+                <a href="<?= e(appUrl('privacy.php')) ?>" class="hover:underline">Privacy</a> · <a href="<?= e(appUrl('terms.php')) ?>" class="hover:underline">Terms</a>
+            </p>
         </div>
     </div>
 </aside>
@@ -101,7 +121,7 @@ $desktopNav = [
         </a>
 
         <button type="button" data-open-modal="mm-more-drawer"
-                class="flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl transition <?= ($isPrescriptions || $isReminders || $isHistory || $isDoctors || $isFamily || $isTests || $isAdminPage) ? 'text-teal-700' : 'text-slate-500' ?>">
+                class="flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl transition <?= ($isPrescriptions || $isReminders || $isAlarms || $isHistory || $isDoctors || $isAppointments || $isFamily || $isTests || $isData || $isVitals || $isReports || $isSettings || $isAdminPage) ? 'text-teal-700' : 'text-slate-500' ?>">
             <?= icon('menu', 'w-[21px] h-[21px]') ?>
             <span class="text-[11px] font-semibold leading-none">More</span>
         </button>

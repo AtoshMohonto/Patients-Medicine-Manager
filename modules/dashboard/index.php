@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/alarms.php';
 requireAuth();
 
 $pdo = getDbConnection();
@@ -15,53 +16,14 @@ $familyMembers = $stmt->fetchAll();
 // Optional family member filter
 $filterMember = isset($_GET['member']) ? trim((string) $_GET['member']) : 'all';
 
-// Load prescription items
-$stmt = $pdo->prepare(
-    'SELECT pi.id, pi.prescription_id, pi.family_member_id, pi.inventory_medicine_id, pi.medicine_name, pi.form_type,
-            pi.morning_dose, pi.noon_dose, pi.night_dose, pi.timing, pi.duration_days,
-            pi.duration_value, pi.duration_unit, pi.is_lifetime,
-            pi.start_date, pi.tracking_start_date, pi.eye_target, pi.is_antibiotic, pi.notes,
-            p.doctor_name, p.file_path, p.file_type,
-            f.name AS family_member_name
-     FROM prescription_items pi
-     LEFT JOIN prescriptions p ON p.id = pi.prescription_id
-     LEFT JOIN family_members f ON f.id = pi.family_member_id
-     WHERE pi.user_id = ?
-     ORDER BY pi.start_date DESC, pi.created_at DESC'
-);
-$stmt->execute([$userId]);
-$prescriptionItems = $stmt->fetchAll();
+// Prescribed medicines plus inventory medicines with a daily pattern
+$scheduleItems = dailyScheduleItems($pdo, $userId);
 
 // Preload user inventory medicines for live shared stock & eye-drop open-date badges
-$stmt = $pdo->prepare('SELECT id, medicine_name, stock_quantity, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, form_type FROM medicines WHERE user_id = ?');
+$stmt = $pdo->prepare('SELECT id, medicine_name, stock_quantity, low_stock_limit, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, form_type FROM medicines WHERE user_id = ?');
 $stmt->execute([$userId]);
-$invById = [];
 $allInvMeds = $stmt->fetchAll();
-foreach ($allInvMeds as $im) {
-    $invById[(int) $im['id']] = $im;
-}
-
-function matchInventoryForItem(array $item, array $invById, array $allInvMeds): ?array
-{
-    if (!empty($item['inventory_medicine_id']) && isset($invById[(int) $item['inventory_medicine_id']])) {
-        return $invById[(int) $item['inventory_medicine_id']];
-    }
-    $clean = mb_strtolower(trim((string) $item['medicine_name']));
-    $best = null;
-    $bestScore = -1;
-    foreach ($allInvMeds as $m) {
-        $mn = mb_strtolower(trim((string) $m['medicine_name']));
-        if ($mn === '' || ($clean !== $mn && !str_starts_with($clean, $mn . ' '))) {
-            continue;
-        }
-        $score = (!empty($m['is_shared']) ? 10 : 0) + ((($m['family_member_id'] ?? null) == ($item['family_member_id'] ?? null)) ? 5 : 0) + (!empty($m['deduct_on_take']) ? 2 : 0);
-        if ($score > $bestScore) {
-            $bestScore = $score;
-            $best = $m;
-        }
-    }
-    return $best;
-}
+$daysLeft = stockDaysLeft($scheduleItems, $allInvMeds);
 
 // Load today's taken statuses from daily_medications
 $takenMap = [];
@@ -77,9 +39,16 @@ foreach ($stmt->fetchAll() as $row) {
 }
 
 // Low stock count for compact alert pill
-$stmt = $pdo->prepare('SELECT COUNT(*) FROM medicines WHERE user_id = ? AND stock_quantity < 10');
+$lowStockCount = count(array_filter($allInvMeds, 'medicineIsLowStock'));
+
+// People who asked this user to watch their doses
+$stmt = $pdo->prepare('SELECT c.user_id, c.delay_minutes, u.name FROM care_links c JOIN users u ON u.id = c.user_id AND u.is_active = 1 WHERE c.caregiver_id = ? ORDER BY u.name');
 $stmt->execute([$userId]);
-$lowStockCount = (int) $stmt->fetchColumn();
+$watched = $stmt->fetchAll();
+foreach ($watched as &$person) {
+    $person['missed'] = missedDoses($pdo, (int) $person['user_id'], (int) $person['delay_minutes'], new DateTimeImmutable());
+}
+unset($person);
 
 // Upcoming buy/injection reminders (next 7 days or overdue)
 $upcomingReminders = [];
@@ -97,10 +66,21 @@ try {
     $upcomingReminders = [];
 }
 
+$stmt = $pdo->prepare(
+    'SELECT a.appointment_date, a.location, d.name AS doctor_name, f.name AS family_member_name
+     FROM appointments a
+     LEFT JOIN doctors d ON d.id = a.doctor_id
+     LEFT JOIN family_members f ON f.id = a.family_member_id
+     WHERE a.user_id = ? AND a.appointment_date >= ? AND a.appointment_date < ?
+     ORDER BY a.appointment_date LIMIT 3'
+);
+$stmt->execute([$userId, $todayStr, $today->modify('+8 days')->format('Y-m-d')]);
+$upcomingAppointments = $stmt->fetchAll();
+
 $periodMeta = [
-    'morning' => ['label' => 'Morning', 'icon' => 'sunrise', 'field' => 'morning_dose'],
-    'afternoon' => ['label' => 'Noon', 'icon' => 'sun', 'field' => 'noon_dose'],
-    'evening' => ['label' => 'Night', 'icon' => 'moon', 'field' => 'night_dose'],
+    'morning' => ['label' => 'Morning', 'icon' => 'sunrise'],
+    'afternoon' => ['label' => 'Noon', 'icon' => 'sun'],
+    'evening' => ['label' => 'Night', 'icon' => 'moon'],
 ];
 
 $schedule = [
@@ -114,7 +94,7 @@ $totalDosesToday = 0;
 $takenDosesToday = 0;
 $endingSoonCount = 0;
 
-foreach ($prescriptionItems as $item) {
+foreach ($scheduleItems as $item) {
     // Filter by family member if selected
     if ($filterMember === 'self' && $item['family_member_id'] !== null) {
         continue;
@@ -147,11 +127,8 @@ foreach ($prescriptionItems as $item) {
         continue;
     }
 
-    foreach ($periodMeta as $periodKey => $meta) {
-        $doseVal = trim((string) ($item[$meta['field']] ?? '0'));
-        if ($doseVal === '' || $doseVal === '0') {
-            continue;
-        }
+    foreach (itemDoses($item) as $periodKey => $doseVal) {
+        $group = dosePeriodGroup((string) $periodKey);
         $lookupKey = ((int) ($item['family_member_id'] ?? 0)) . '|' . $item['medicine_name'] . '|' . $periodKey;
         $isTaken = ($takenMap[$lookupKey] ?? 'pending') === 'taken';
         $totalDosesToday++;
@@ -159,16 +136,22 @@ foreach ($prescriptionItems as $item) {
             $takenDosesToday++;
         }
 
-        $schedule[$periodKey][] = [
+        $schedule[$group][] = [
             'item' => $item,
-            'inv' => matchInventoryForItem($item, $invById, $allInvMeds),
+            'inv' => matchInventoryForItem($item, $allInvMeds),
             'period' => $periodKey,
-            'period_label' => $meta['label'],
-            'dose_label' => $doseVal,
+            'period_label' => dosePeriodLabel((string) $periodKey),
+            'dose_label' => (string) $doseVal,
             'taken' => $isTaken,
         ];
     }
 }
+
+// Doses with their own clock time come after the others, in order of time
+foreach ($schedule as &$entries) {
+    usort($entries, static fn (array $a, array $b): int => (isset(DAY_PERIODS[$a['period']]) ? '' : $a['period']) <=> (isset(DAY_PERIODS[$b['period']]) ? '' : $b['period']));
+}
+unset($entries);
 
 $progressPct = $totalDosesToday > 0 ? (int) round(($takenDosesToday / $totalDosesToday) * 100) : 0;
 $ringRadius = 30;
@@ -222,20 +205,45 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <!-- Compact Glance Stats -->
                 <div class="mt-5 grid grid-cols-3 gap-2.5 sm:gap-3 pt-4 border-t border-white/15">
-                    <div class="rounded-2xl bg-white/10 px-3 py-2.5 backdrop-blur-sm">
+                    <div class="rounded-2xl bg-glass/10 px-3 py-2.5 backdrop-blur-sm">
                         <p class="text-[11px] font-medium text-teal-100">Remaining</p>
                         <p id="dose-remaining-count" class="mt-0.5 text-lg font-bold tabular-nums"><?= max(0, $totalDosesToday - $takenDosesToday) ?></p>
                     </div>
-                    <a href="<?= e(appUrl('modules/medicines/view.php')) ?>" class="rounded-2xl bg-white/10 hover:bg-white/15 px-3 py-2.5 backdrop-blur-sm transition">
+                    <a href="<?= e(appUrl('modules/medicines/view.php')) ?>" class="rounded-2xl bg-glass/10 hover:bg-glass/15 px-3 py-2.5 backdrop-blur-sm transition">
                         <p class="text-[11px] font-medium text-teal-100">Low Stock</p>
                         <p class="mt-0.5 text-lg font-bold tabular-nums <?= $lowStockCount > 0 ? 'text-amber-300' : '' ?>"><?= $lowStockCount ?></p>
                     </a>
-                    <div class="rounded-2xl bg-white/10 px-3 py-2.5 backdrop-blur-sm">
+                    <div class="rounded-2xl bg-glass/10 px-3 py-2.5 backdrop-blur-sm">
                         <p class="text-[11px] font-medium text-teal-100">Ending Soon</p>
                         <p class="mt-0.5 text-lg font-bold tabular-nums <?= $endingSoonCount > 0 ? 'text-amber-300' : '' ?>"><?= $endingSoonCount ?></p>
                     </div>
                 </div>
             </section>
+
+            <?php if ($watched): ?>
+                <section class="app-card rounded-3xl p-4 sm:p-5">
+                    <div class="flex items-center justify-between mb-3">
+                        <div class="flex items-center gap-2">
+                            <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-700"><?= icon('heart-pulse', 'w-4 h-4') ?></span>
+                            <h2 class="text-sm font-bold text-slate-900">Family doses today</h2>
+                        </div>
+                        <a href="<?= e(appUrl('modules/family/alerts.php')) ?>" class="py-2 text-xs font-semibold text-teal-800 hover:underline">Manage</a>
+                    </div>
+                    <div class="space-y-2">
+                        <?php foreach ($watched as $person): ?>
+                            <div class="rounded-2xl border p-3 <?= $person['missed'] ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-slate-50' ?>">
+                                <p class="text-sm font-semibold text-slate-900"><?= e($person['name']) ?></p>
+                                <?php foreach ($person['missed'] as $missed): ?>
+                                    <p class="mt-0.5 text-xs text-rose-700"><strong>Missed dose</strong> · <span><?= e($missed['label']) ?></span>: <span><?= e(implode(', ', array_column($missed['doses'], 'name'))) ?></span></p>
+                                <?php endforeach; ?>
+                                <?php if (!$person['missed']): ?>
+                                    <p class="mt-0.5 text-xs text-slate-600">No missed doses so far today</p>
+                                <?php endif; ?>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                </section>
+            <?php endif; ?>
 
             <?php if (!empty($upcomingReminders)): ?>
                 <section class="app-card rounded-3xl p-4 sm:p-5 border-amber-200/80 bg-amber-50/40">
@@ -246,7 +254,7 @@ require_once __DIR__ . '/../../includes/header.php';
                             </span>
                             <h2 class="text-sm font-bold text-slate-900">Upcoming Refills &amp; Injections</h2>
                         </div>
-                        <a href="<?= e(appUrl('modules/reminders/index.php')) ?>" class="text-xs font-semibold text-teal-800 hover:underline">View all</a>
+                        <a href="<?= e(appUrl('modules/reminders/index.php')) ?>" class="py-2 text-xs font-semibold text-teal-800 hover:underline">View all</a>
                     </div>
                     <div class="grid gap-2 sm:grid-cols-2">
                         <?php foreach ($upcomingReminders as $rem):
@@ -266,12 +274,27 @@ require_once __DIR__ . '/../../includes/header.php';
                 </section>
             <?php endif; ?>
 
+            <?php if (!empty($upcomingAppointments)): ?>
+                <a href="<?= e(appUrl('modules/appointments/index.php')) ?>" class="block app-card rounded-3xl p-4 sm:p-5 hover:border-teal-300 transition">
+                    <span class="flex items-center gap-2 mb-2">
+                        <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-700"><?= icon('calendar', 'w-4 h-4') ?></span>
+                        <span class="text-sm font-bold text-slate-900">Doctor visits this week</span>
+                    </span>
+                    <?php foreach ($upcomingAppointments as $visit): ?>
+                        <span class="block text-sm text-slate-700">
+                            <strong class="font-semibold tabular-nums"><?= e(date('D, M j · g:i A', (int) strtotime((string) $visit['appointment_date']))) ?></strong>
+                            — <?= e(doctorLabel($visit['doctor_name'], 'Doctor visit')) ?><?= $visit['family_member_name'] ? ' · ' . e($visit['family_member_name']) : '' ?><?= $visit['location'] ? ' · ' . e($visit['location']) : '' ?>
+                        </span>
+                    <?php endforeach; ?>
+                </a>
+            <?php endif; ?>
+
             <!-- Filter Bar: Period Pills + Family Selector -->
             <section class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" role="tablist" aria-label="Time of day">
                     <button type="button" data-period-tab="all" class="period-tab shrink-0 inline-flex items-center gap-1.5 rounded-full bg-slate-900 text-white px-4 py-2 text-xs font-semibold min-h-[40px] transition cursor-pointer">
                         <span>All</span>
-                        <span class="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] tabular-nums"><?= $totalDosesToday ?></span>
+                        <span class="rounded-full bg-glass/10 px-1.5 py-0.5 text-[10px] tabular-nums"><?= $totalDosesToday ?></span>
                     </button>
                     <?php foreach ($periodMeta as $key => $meta): ?>
                         <button type="button" data-period-tab="<?= e($key) ?>" class="period-tab shrink-0 inline-flex items-center gap-1.5 rounded-full bg-white border border-slate-200 text-slate-600 px-4 py-2 text-xs font-semibold min-h-[40px] hover:border-slate-300 transition cursor-pointer">
@@ -303,11 +326,17 @@ require_once __DIR__ . '/../../includes/header.php';
                         <?= icon('pill', 'w-6 h-6') ?>
                     </span>
                     <h2 class="mt-4 text-base font-bold text-slate-900">Your schedule is clear</h2>
-                    <p class="mt-1.5 text-sm text-slate-500 max-w-sm mx-auto">Add a prescription with morning, noon, or night doses to start tracking your daily intake.</p>
-                    <a href="<?= e(appUrl('modules/prescriptions/add.php')) ?>" class="btn-primary mt-5">
-                        <?= icon('plus', 'w-4 h-4') ?>
-                        <span>Add Prescription</span>
-                    </a>
+                    <p class="mt-1.5 text-sm text-slate-500 max-w-sm mx-auto">Add a medicine with a daily pattern such as 1-0-1, or a full prescription, and its doses appear here.</p>
+                    <div class="mt-5 flex flex-col sm:flex-row justify-center gap-2.5">
+                        <a href="<?= e(appUrl('modules/medicines/add.php')) ?>" class="btn-primary">
+                            <?= icon('plus', 'w-4 h-4') ?>
+                            <span>Add Medicine</span>
+                        </a>
+                        <a href="<?= e(appUrl('modules/prescriptions/add.php')) ?>" class="btn-secondary">
+                            <?= icon('file-text', 'w-4 h-4') ?>
+                            <span>Add Prescription</span>
+                        </a>
+                    </div>
                 </section>
             <?php else: ?>
                 <div class="space-y-4">
@@ -357,7 +386,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                         'duration_label' => $durInfo['is_lifetime'] ? 'Lifetime / Ongoing' : ($durInfo['label'] . ' (' . $durInfo['course_text'] . ')'),
                                         'is_antibiotic' => !empty($item['is_antibiotic']),
                                         'notes' => trim(((string) ($item['notes'] ?? '')) . ($eyeSide ? "\nEye: {$eyeSide}" : '') . (($item['form_type'] ?? '') === 'Drops' ? "\nWait 5 minutes between different eye drops." : '')),
-                                        'attachment' => formatAttachmentUrl($item['file_path'] ?? ''),
+                                        'attachment' => attachmentUrl((int) $item['prescription_id'], $item['file_path']),
                                     ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
                                     ?>
                                     <article class="dose-card flex items-center gap-3.5 rounded-2xl border p-3.5 sm:p-4 transition <?= $isTaken ? 'border-emerald-200/80 bg-emerald-50/50' : 'border-slate-200/90 bg-slate-50/40' ?>"
@@ -368,7 +397,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 aria-pressed="<?= $isTaken ? 'true' : 'false' ?>"
                                                 data-med-name="<?= e($item['medicine_name']) ?>"
                                                 data-dose-label="<?= e($entry['dose_label']) ?>"
-                                                data-dose-period="<?= e($periodKey) ?>"
+                                                data-dose-period="<?= e($entry['period']) ?>"
                                                 data-family-id="<?= (int) ($item['family_member_id'] ?? 0) ?>"
                                                 data-inv-id="<?= (int) ($inv['id'] ?? ($item['inventory_medicine_id'] ?? 0)) ?>">
                                             <?= icon('check', 'w-5 h-5') ?>
@@ -378,7 +407,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 class="min-w-0 flex-1 text-left cursor-pointer group"
                                                 data-view-rx='<?= $detailPayload ?>'>
                                             <div class="flex flex-wrap items-center gap-1.5">
-                                                <p class="dose-title text-[15px] font-semibold truncate <?= $isTaken ? 'text-slate-500 line-through' : 'text-slate-900' ?>">
+                                                <p class="dose-title text-[15px] font-semibold break-words <?= $isTaken ? 'text-slate-500 line-through' : 'text-slate-900' ?>">
                                                     <?= e($item['medicine_name']) ?>
                                                 </p>
                                                 <?php if (!empty($item['is_antibiotic'])): ?>
@@ -391,12 +420,15 @@ require_once __DIR__ . '/../../includes/header.php';
                                                     <span class="shrink-0 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-2 py-0.5 text-[10px] font-semibold">Shared</span>
                                                 <?php endif; ?>
                                             </div>
-                                            <p class="mt-0.5 text-xs text-slate-500 truncate">
-                                                <?= e($entry['dose_label']) ?> · <?= e($item['timing'] ?: 'Any Time') ?> · <?= e($item['family_member_name'] ?: 'Myself') ?>
+                                            <p class="mt-0.5 text-xs text-slate-500 break-words">
+                                                <?php if (!isset(DAY_PERIODS[$entry['period']])): ?><strong class="font-semibold text-slate-700 tabular-nums"><?= e($entry['period_label']) ?></strong> · <?php endif; ?><?= e($entry['dose_label']) ?> · <?= e($item['timing'] ?: 'Any Time') ?> · <?= e($item['family_member_name'] ?: 'Myself') ?>
                                                 <?php if ($inv && !empty($inv['deduct_on_take'])): ?>
-                                                    · <span class="dose-stock-chip font-medium <?= (int) $inv['stock_quantity'] < 10 ? 'text-amber-700' : 'text-slate-600' ?>" data-stock-inv="<?= (int) $inv['id'] ?>">Stock <?= (int) $inv['stock_quantity'] ?></span>
+                                                    · <span class="dose-stock-chip font-medium <?= medicineIsLowStock($inv) ? 'text-amber-700' : 'text-slate-600' ?>" data-low-limit="<?= (int) ($inv['low_stock_limit'] ?? LOW_STOCK_DEFAULT) ?>" data-stock-inv="<?= (int) $inv['id'] ?>">Stock <?= (int) $inv['stock_quantity'] ?></span>
                                                 <?php endif; ?>
                                             </p>
+                                            <?php if ($inv && isset($daysLeft[(int) $inv['id']]) && $daysLeft[(int) $inv['id']] <= 5): ?>
+                                                <p class="mt-0.5 text-[11px] font-semibold text-amber-700"><?= e(stockDaysLabel($daysLeft[(int) $inv['id']])) ?></p>
+                                            <?php endif; ?>
                                             <?php if ($openStatus !== null && ($openStatus['is_expired'] || $openStatus['is_soon'])): ?>
                                                 <p class="mt-0.5 text-[11px] font-semibold <?= $openStatus['is_expired'] ? 'text-rose-600' : 'text-amber-700' ?>"><?= e($openStatus['label']) ?></p>
                                             <?php elseif ($priorStarted): ?>
@@ -459,7 +491,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 <div class="app-card rounded-3xl p-5">
                     <div class="flex items-center justify-between mb-3">
                         <h2 class="text-sm font-bold text-slate-900">Family profiles</h2>
-                        <a href="<?= e(appUrl('modules/family/manage.php')) ?>" class="text-xs font-semibold text-teal-700 hover:underline">Manage</a>
+                        <a href="<?= e(appUrl('modules/family/manage.php')) ?>" class="py-2 text-xs font-semibold text-teal-700 hover:underline">Manage</a>
                     </div>
                     <?php if (empty($familyMembers)): ?>
                         <p class="text-sm text-slate-500">No dependents added yet. Add family members to track their doses separately.</p>
@@ -563,6 +595,13 @@ require_once __DIR__ . '/../../includes/header.php';
   var CSRF_TOKEN = <?= json_encode(csrfToken()) ?>;
   var TOGGLE_URL = <?= json_encode(appUrl('modules/dashboard/toggle_dose.php')) ?>;
 
+  // Installed apps stay open overnight: reload when the calendar day changes so
+  // yesterday's checkmarks are not shown (or logged) as today's.
+  var loadedDay = new Date().toDateString();
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && new Date().toDateString() !== loadedDay) window.location.reload();
+  });
+
   // ── Period Tabs ────────────────────────────────────────────────────────────
   var tabs = document.querySelectorAll('[data-period-tab]');
   var sections = document.querySelectorAll('[data-period-section]');
@@ -649,8 +688,9 @@ require_once __DIR__ . '/../../includes/header.php';
       if (result.data.stock_changed && result.data.inventory_id != null && result.data.new_stock != null) {
         document.querySelectorAll('[data-stock-inv="' + result.data.inventory_id + '"]').forEach(function (el) {
           el.textContent = 'Stock ' + result.data.new_stock;
-          el.classList.toggle('text-amber-700', result.data.new_stock < 10);
-          el.classList.toggle('text-slate-600', result.data.new_stock >= 10);
+          var low = result.data.new_stock < parseInt(el.getAttribute('data-low-limit'), 10);
+          el.classList.toggle('text-amber-700', low);
+          el.classList.toggle('text-slate-600', !low);
         });
         var sharedTag = result.data.is_shared ? ' (Shared)' : '';
         var verb = nextStatus === 'taken' ? 'Taken' : 'Restored';

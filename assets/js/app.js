@@ -94,6 +94,7 @@
     if (msgEl) msgEl.textContent = message;
     var titleEl = document.getElementById('mm-confirm-title');
     if (titleEl) titleEl.textContent = form.getAttribute('data-confirm-title') || 'Confirm deletion';
+    document.getElementById('mm-confirm-accept').textContent = form.getAttribute('data-confirm-button') || 'Delete';
     window.mmOpenModal('mm-confirm-modal');
   });
 
@@ -138,6 +139,50 @@
     });
     window.mmToast('App installed on your device', 'success');
   });
+
+  // ── Light / dark ───────────────────────────────────────────────────────────
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest('[data-theme-toggle]')) return;
+    var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    document.cookie = 'mm_theme=' + next + '; path=/; max-age=31536000; samesite=lax';
+  });
+
+  // ── Copy and share links ───────────────────────────────────────────────────
+  document.addEventListener('click', function (e) {
+    var copy = e.target.closest('[data-copy]');
+    if (copy) {
+      var link = copy.getAttribute('data-copy');
+      var done = function () { window.mmToast('Link copied', 'success'); };
+      if (navigator.clipboard) navigator.clipboard.writeText(link).then(done, function () { window.prompt('', link); });
+      else window.prompt('', link);
+    }
+    var share = e.target.closest('[data-share-url]');
+    if (share) navigator.share({ text: share.getAttribute('data-share-text'), url: share.getAttribute('data-share-url') }).catch(function () {});
+  });
+  if (navigator.share) {
+    document.querySelectorAll('[data-share-url]').forEach(function (b) { b.classList.remove('hidden'); });
+  }
+
+  // ── Tie each label to the field next to it (screen readers, tap on label) ──
+  var labelCount = 0;
+  function linkLabels() {
+    document.querySelectorAll('label:not([for])').forEach(function (label) {
+      if (label.querySelector('input, select, textarea') || !label.parentElement) return;
+      var field = label.parentElement.querySelector('input:not([type=hidden]), select, textarea');
+      if (!field || (field.labels && field.labels.length)) return;
+      if (!field.id) field.id = 'mm-field-' + (++labelCount);
+      label.htmlFor = field.id;
+    });
+    // Fields that only show a hint inside
+    document.querySelectorAll('input:not([type=hidden]):not([aria-label])').forEach(function (field) {
+      var hint = field.title || field.placeholder;
+      if (hint && !(field.labels && field.labels.length)) field.setAttribute('aria-label', hint);
+    });
+  }
+  linkLabels();
+  // Medicine rows are added while the page is open
+  new MutationObserver(linkLabels).observe(document.body, { childList: true, subtree: true });
 
   // ── Auto-dismiss server flash toast ────────────────────────────────────────
   var flashEl = document.getElementById('mm-flash-data');

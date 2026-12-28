@@ -113,19 +113,19 @@ require_once __DIR__ . '/../../includes/header.php';
                         <input type="hidden" name="doctor_id" value="<?= (int) $editDoctor['id'] ?>">
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Doctor name</label>
-                            <input type="text" name="name" class="app-input" value="<?= e($editDoctor['name']) ?>" required>
+                            <input type="text" name="name" maxlength="100" class="app-input" value="<?= e($editDoctor['name']) ?>" required>
                         </div>
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Specialty</label>
-                            <input type="text" name="specialty" class="app-input" value="<?= e($editDoctor['specialty']) ?>" placeholder="Cardiologist">
+                            <input type="text" name="specialty" maxlength="100" class="app-input" value="<?= e($editDoctor['specialty']) ?>" placeholder="Cardiologist">
                         </div>
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Phone</label>
-                            <input type="tel" name="phone" class="app-input" value="<?= e($editDoctor['phone']) ?>" placeholder="+880...">
+                            <input type="tel" name="phone" maxlength="30" class="app-input" value="<?= e($editDoctor['phone']) ?>" placeholder="+880...">
                         </div>
                         <div>
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Email</label>
-                            <input type="email" name="email" class="app-input" value="<?= e($editDoctor['email']) ?>" placeholder="doctor@clinic.com">
+                            <input type="email" name="email" maxlength="150" class="app-input" value="<?= e($editDoctor['email']) ?>" placeholder="doctor@clinic.com">
                         </div>
                         <div class="sm:col-span-2">
                             <label class="mb-1.5 block text-sm font-medium text-slate-700">Notes</label>
@@ -168,7 +168,7 @@ require_once __DIR__ . '/../../includes/header.php';
 
                                 <div class="mt-3 space-y-1.5 text-xs text-slate-600">
                                     <?php if (!empty($doctor['phone'])): ?>
-                                        <a href="tel:<?= e($doctor['phone']) ?>" class="inline-flex items-center gap-2 hover:text-teal-700 mr-4">
+                                        <a href="tel:<?= e($doctor['phone']) ?>" class="inline-flex items-center gap-2 min-h-[40px] hover:text-teal-700 mr-4">
                                             <?= icon('phone', 'w-3.5 h-3.5 text-slate-400') ?>
                                             <span class="tabular-nums"><?= e($doctor['phone']) ?></span>
                                         </a>
@@ -189,7 +189,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <a href="<?= e(appUrl('modules/doctors/manage.php?edit=' . (int) $doctor['id'])) ?>" class="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]">
                                         <?= icon('edit', 'w-3.5 h-3.5') ?> Edit
                                     </a>
-                                    <form method="post" action="<?= e(appUrl('modules/doctors/manage.php')) ?>" class="flex-1" data-confirm="Remove <?= e($doctor['name']) ?> from your directory?" data-confirm-title="Delete doctor">
+                                    <form method="post" action="<?= e(appUrl('modules/doctors/manage.php')) ?>" class="flex-1" data-confirm="Remove <?= e($doctor['name']) ?> from your directory? Appointments with this doctor are deleted too." data-confirm-title="Delete doctor">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete">
                                         <input type="hidden" name="doctor_id" value="<?= (int) $doctor['id'] ?>">
@@ -222,20 +222,20 @@ require_once __DIR__ . '/../../includes/header.php';
             <input type="hidden" name="action" value="create">
             <div>
                 <label class="mb-1 block text-sm font-medium text-slate-700">Doctor name</label>
-                <input type="text" name="name" class="app-input" placeholder="Dr. Full Name" required>
+                <input type="text" name="name" maxlength="100" class="app-input" placeholder="Dr. Full Name" required>
             </div>
             <div>
                 <label class="mb-1 block text-sm font-medium text-slate-700">Specialty</label>
-                <input type="text" name="specialty" class="app-input" placeholder="e.g. Cardiologist">
+                <input type="text" name="specialty" maxlength="100" class="app-input" placeholder="e.g. Cardiologist">
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Phone</label>
-                    <input type="tel" name="phone" class="app-input" placeholder="+880...">
+                    <input type="tel" name="phone" maxlength="30" class="app-input" placeholder="+880...">
                 </div>
                 <div>
                     <label class="mb-1 block text-sm font-medium text-slate-700">Email</label>
-                    <input type="email" name="email" class="app-input" placeholder="clinic@example.com">
+                    <input type="email" name="email" maxlength="150" class="app-input" placeholder="clinic@example.com">
                 </div>
             </div>
             <div>

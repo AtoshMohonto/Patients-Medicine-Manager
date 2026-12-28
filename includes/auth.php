@@ -3,18 +3,24 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/config/database.php';
 require_once __DIR__ . '/icons.php';
+require_once __DIR__ . '/schema_upgrade.php';
+require_once __DIR__ . '/i18n.php';
 
-if (session_status() === PHP_SESSION_NONE) {
-    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+function isHttps(): bool
+{
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
         || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
         || ((int) ($_SERVER['SERVER_PORT'] ?? 80) === 443);
+}
 
+// Scheduled jobs (cron/) run without a visitor and need no session
+if (isset($_SERVER['REQUEST_METHOD']) && session_status() === PHP_SESSION_NONE) {
     session_set_cookie_params([
         'lifetime' => 0,
         'path' => '/',
         'httponly' => true,
         'samesite' => 'Lax',
-        'secure' => $isHttps && isProduction(),
+        'secure' => isHttps() && isProduction(),
     ]);
     session_start();
 }
@@ -78,26 +84,71 @@ function appUrl(string $path = ''): string
     return $clean === '' ? ($base === '' ? '/' : $base . '/') : $base . '/' . $clean;
 }
 
-/**
- * Resolve prescription attachment URLs whether stored relatively (new) or with a prefix (legacy).
- */
-function formatAttachmentUrl(?string $path): string
+/** Full address including the domain, for search engines and shared links. */
+function siteUrl(string $path = ''): string
 {
-    $path = trim((string) ($path ?? ''));
-    if ($path === '') {
-        return '';
+    if (APP_SITE_URL !== '') {
+        // Address without the app's folder, which appUrl() adds
+        return preg_replace('#^(https?://[^/]+).*$#', '$1', APP_SITE_URL) . appUrl($path);
     }
-    if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
-        return $path;
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+    if (!preg_match('/^[a-z0-9.\-]+(:\d+)?$/i', $host)) {
+        $host = 'localhost';
     }
-    if (str_starts_with($path, 'uploads/')) {
-        return appUrl($path);
+    return (isHttps() ? 'https' : 'http') . '://' . strtolower($host) . appUrl($path);
+}
+
+/** Address of a CSS or JS file that changes with every edit, so browsers can cache it for long. */
+function assetUrl(string $path): string
+{
+    return appUrl($path) . '?v=' . base_convert((string) (int) @filemtime(dirname(__DIR__) . '/' . $path), 10, 36);
+}
+
+/**
+ * Link to a prescription attachment, or '' if it has none. The file is sent by
+ * attachment.php after an ownership check, never straight from the uploads folder.
+ */
+function attachmentUrl(int $prescriptionId, ?string $path): string
+{
+    return trim((string) $path) === '' ? '' : appUrl('modules/prescriptions/attachment.php?id=' . $prescriptionId);
+}
+
+/** WhatsApp, copy and the phone's own share menu for a link. */
+function renderShareButtons(string $url, string $text): void
+{
+    ?>
+    <div class="share-buttons grid grid-cols-2 gap-2">
+        <a href="https://wa.me/?text=<?= e(rawurlencode($text . "\n" . $url)) ?>" target="_blank" rel="noopener noreferrer" class="btn-primary"><?= icon('share', 'w-4 h-4') ?> <span>WhatsApp</span></a>
+        <button type="button" class="btn-secondary" data-copy="<?= e($url) ?>"><span>Copy link</span></button>
+        <button type="button" class="btn-secondary col-span-2 hidden" data-share-url="<?= e($url) ?>" data-share-text="<?= e($text) ?>"><span>Other apps</span></button>
+    </div>
+    <?php
+}
+
+/** Paths of the attachments of these prescriptions; collect them before deleting the rows. */
+function prescriptionFiles(PDO $pdo, string $where, array $params): array
+{
+    $stmt = $pdo->prepare("SELECT file_path FROM prescriptions WHERE file_path IS NOT NULL AND {$where}");
+    $stmt->execute($params);
+    return $stmt->fetchAll(PDO::FETCH_COLUMN);
+}
+
+function deleteUploadedFiles(array $paths): void
+{
+    foreach ($paths as $path) {
+        $file = dirname(__DIR__) . '/uploads/' . basename(str_replace('\\', '/', (string) $path));
+        if (str_contains((string) $path, 'uploads/') && is_file($file)) {
+            @unlink($file);
+        }
     }
-    $pos = strpos($path, '/uploads/');
-    if ($pos !== false) {
-        return appUrl(ltrim(substr($path, $pos), '/'));
-    }
-    return appUrl($path);
+}
+
+/** Deletes the account; foreign keys empty every other table for this user. */
+function deleteUserAccount(PDO $pdo, int $userId): void
+{
+    $files = prescriptionFiles($pdo, 'user_id = ?', [$userId]);
+    $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$userId]);
+    deleteUploadedFiles($files);
 }
 
 /**
@@ -154,7 +205,36 @@ function getFlash(): ?array
  */
 function isAuthenticated(): bool
 {
+    static $checked = false;
+    if (!$checked && !empty($_SESSION['user_id'])) {
+        $checked = true;
+        $pdo = getDbConnection();
+        ensureCurrentSchema($pdo);
+        $stmt = $pdo->prepare('SELECT name, role, password_hash, is_active, must_change_password FROM users WHERE id = ? LIMIT 1');
+        $stmt->execute([(int) $_SESSION['user_id']]);
+        $user = $stmt->fetch();
+        $mark = $user ? passwordMark((string) $user['password_hash']) : '';
+
+        // Sign out if the account is gone, blocked, or its password was changed on another device
+        if (!$user || (int) $user['is_active'] !== 1 || !hash_equals($_SESSION['password_mark'] ?? $mark, $mark)) {
+            $_SESSION = [];
+            session_regenerate_id(true);
+            return false;
+        }
+        $_SESSION['password_mark'] = $mark;
+        $_SESSION['name'] = (string) $user['name'];
+        $_SESSION['role'] = (string) $user['role'];
+        if ((int) $user['must_change_password'] === 1) {
+            $_SESSION['must_change_password'] = true;
+        }
+    }
     return !empty($_SESSION['user_id']);
+}
+
+/** Changes whenever the password changes; lets a session notice that it is outdated. */
+function passwordMark(string $passwordHash): string
+{
+    return hash('sha256', $passwordHash);
 }
 
 function isAdmin(): bool
@@ -178,8 +258,16 @@ function currentUserInitials(): string
 
 function requireAuth(?string $requiredRole = null): void
 {
-    if (empty($_SESSION['user_id'])) {
+    if (!isAuthenticated()) {
+        if ($requiredRole === 'admin') {
+            $_SESSION['after_login'] = 'admin/index.php'; // opening /admin/ leads back there after signing in
+        }
         header('Location: ' . appUrl('modules/auth/login.php'));
+        exit;
+    }
+
+    if (!empty($_SESSION['must_change_password']) && basename((string) $_SERVER['SCRIPT_NAME']) !== 'change_password.php') {
+        header('Location: ' . appUrl('modules/auth/change_password.php'));
         exit;
     }
 
@@ -214,8 +302,67 @@ function logoutUser(): void
  */
 function userSafeError(Throwable $exception, string $fallback): string
 {
+    if ($exception instanceof PDOException) {
+        // Input the database refused: say what to correct instead of "something went wrong"
+        $inputError = [
+            '22001' => 'One of the texts is too long. Please shorten it and try again.',
+            '22007' => 'One of the dates is not valid. Please check it and try again.',
+            '22003' => 'One of the numbers is too large. Please check it and try again.',
+        ][(string) $exception->getCode()] ?? null;
+        if ($inputError !== null) {
+            return $inputError;
+        }
+    }
     error_log('[MedManager Error] ' . $exception->getMessage());
     return isProduction() ? $fallback : $fallback . ' (' . $exception->getMessage() . ')';
+}
+
+/**
+ * Last-resort handler so an unexpected error shows a readable page instead of a blank one.
+ */
+set_exception_handler(static function (Throwable $exception): void {
+    $message = userSafeError($exception, 'Something went wrong. Please go back and try again.');
+    if (!headers_sent()) {
+        $badInput = $exception instanceof PDOException && str_starts_with((string) $exception->getCode(), '22');
+        http_response_code($badInput ? 422 : 500);
+        header('Content-Type: text/html; charset=utf-8');
+    }
+    echo '<!DOCTYPE html><html lang="' . currentLanguage() . '"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<div style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1.25rem;color:#0f172a">'
+        . '<h1 style="font-size:1.25rem">' . e(APP_SHORT_NAME) . '</h1><p>' . e(translateText($message)) . '</p>'
+        . '<p><a style="color:#0f766e" href="javascript:history.back()">' . e(translateText('Go back')) . '</a> &nbsp; <a style="color:#0f766e" href="' . e(appUrl('')) . '">' . e(translateText('Back to the app')) . '</a></p></div>';
+});
+
+/**
+ * Return the date if it is a real Y-m-d calendar date, otherwise null.
+ */
+function validDate(?string $value): ?string
+{
+    $value = trim((string) $value);
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+    return $parsed !== false && $parsed->format('Y-m-d') === $value ? $value : null;
+}
+
+/**
+ * Add calendar months without spilling over (Jan 31 + 1 month = Feb 28, not Mar 3).
+ */
+function addMonthsClamped(DateTimeImmutable $date, int $months): DateTimeImmutable
+{
+    $target = $date->modify('first day of this month')->modify("+{$months} months");
+    $day = min((int) $date->format('j'), (int) $target->format('t'));
+    return $target->setDate((int) $target->format('Y'), (int) $target->format('n'), $day);
+}
+
+/**
+ * Doctor name with a single "Dr." prefix, even when the saved name already has a title.
+ */
+function doctorLabel(?string $name, string $fallback = 'Doctor unlisted'): string
+{
+    $name = trim((string) $name);
+    if ($name === '') {
+        return $fallback;
+    }
+    return preg_match('/^(dr|doctor|prof|professor|ডা|ডাঃ|ডাক্তার|অধ্যাপক)[\s.:]/iu', $name) ? $name : 'Dr. ' . $name;
 }
 
 /**
@@ -243,7 +390,8 @@ function computeCourseDuration(array $item, ?DateTimeImmutable $today = null): a
         ];
     }
 
-    $rawStart = trim((string) ($item['start_date'] ?? ''));
+    // Imported medicines may have no start date: count from the day they were added
+    $rawStart = trim((string) ($item['start_date'] ?? '')) ?: substr((string) ($item['created_at'] ?? ''), 0, 10);
     if ($rawStart === '') {
         // Fallback when an older medicine has no start date
         if (!empty($item['duration_value']) && in_array($unit, ['days', 'months'], true)) {
@@ -273,11 +421,11 @@ function computeCourseDuration(array $item, ?DateTimeImmutable $today = null): a
         ];
     }
 
-    $startDate = DateTimeImmutable::createFromFormat('Y-m-d', $rawStart) ?: $today;
+    $startDate = DateTimeImmutable::createFromFormat('!Y-m-d', $rawStart) ?: $today;
 
     if ($unit === 'months' && (int) ($item['duration_value'] ?? 0) > 0) {
         $months = max(1, (int) $item['duration_value']);
-        $endDate = $startDate->modify("+{$months} months");
+        $endDate = addMonthsClamped($startDate, $months);
         $courseText = $months . ' month' . ($months === 1 ? '' : 's');
     } elseif ($unit === 'days' && (int) ($item['duration_value'] ?? 0) > 0) {
         $days = max(1, (int) $item['duration_value']);
@@ -352,7 +500,7 @@ function computeOpenedStatus(array $item, ?DateTimeImmutable $today = null): ?ar
         return null;
     }
     $today ??= new DateTimeImmutable('today');
-    $opened = DateTimeImmutable::createFromFormat('Y-m-d', $openedRaw);
+    $opened = DateTimeImmutable::createFromFormat('!Y-m-d', $openedRaw);
     if (!$opened) {
         return null;
     }

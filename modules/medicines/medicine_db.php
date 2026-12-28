@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/schedule.php';
 
 function getAllMedicines(int $userId): array
 {
@@ -34,8 +35,8 @@ function createMedicine(int $userId, array $data): int
 {
     $pdo = getDbConnection();
     $stmt = $pdo->prepare(
-        'INSERT INTO medicines (user_id, medicine_name, form_type, dosage_strength, intake_frequency, stock_quantity, expiry_date, start_date, duration_value, duration_unit, is_lifetime, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, prescription_id, special_instructions)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO medicines (user_id, medicine_name, form_type, dosage_strength, intake_frequency, stock_quantity, low_stock_limit, expiry_date, start_date, duration_value, duration_unit, is_lifetime, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, prescription_id, special_instructions)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     $stmt->execute([
         $userId,
@@ -44,6 +45,7 @@ function createMedicine(int $userId, array $data): int
         $data['dosage_strength'],
         $data['intake_frequency'],
         $data['stock_quantity'],
+        $data['low_stock_limit'] ?? null,
         $data['expiry_date'],
         $data['start_date'] ?? null,
         $data['duration_value'] ?? null,
@@ -67,7 +69,7 @@ function updateMedicine(int $id, int $userId, array $data): void
     $stmt = $pdo->prepare(
         'UPDATE medicines
          SET medicine_name = ?, form_type = ?, dosage_strength = ?, intake_frequency = ?,
-             stock_quantity = ?, expiry_date = ?, start_date = ?, duration_value = ?,
+             stock_quantity = ?, low_stock_limit = ?, expiry_date = ?, start_date = ?, duration_value = ?,
              duration_unit = ?, is_lifetime = ?, is_shared = ?, deduct_on_take = ?,
              opened_date = ?, open_shelf_days = ?, eye_target = ?,
              family_member_id = ?, prescription_id = ?, special_instructions = ?
@@ -79,6 +81,7 @@ function updateMedicine(int $id, int $userId, array $data): void
         $data['dosage_strength'],
         $data['intake_frequency'],
         $data['stock_quantity'],
+        $data['low_stock_limit'] ?? null,
         $data['expiry_date'],
         $data['start_date'] ?? null,
         $data['duration_value'] ?? null,
@@ -116,11 +119,6 @@ function deleteMedicine(int $id, int $userId): void
     $pdo = getDbConnection();
     $stmt = $pdo->prepare('DELETE FROM medicines WHERE id = ? AND user_id = ?');
     $stmt->execute([$id, $userId]);
-}
-
-function medicineIsLowStock(int $stockQuantity): bool
-{
-    return $stockQuantity < 10;
 }
 
 function medicineIsExpired(?string $expiryDate): bool

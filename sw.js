@@ -2,14 +2,10 @@
  * Caches ONLY static shell assets and the offline fallback page.
  * Dynamic PHP / MySQL responses are NEVER cached so dose statuses stay real-time.
  */
-const CACHE_NAME = 'medmanager-static-v1';
+const CACHE_NAME = 'medmanager-static-v4';
 
 const STATIC_ASSETS = [
   './offline.html',
-  './assets/css/style.css',
-  './assets/js/app.js',
-  './assets/js/medicines.js',
-  './assets/js/catalog_autocomplete.js',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/icon.svg',
@@ -70,12 +66,14 @@ self.addEventListener('fetch', (event) => {
   if (isStaticAsset) {
     event.respondWith(
       caches.match(request).then((cached) => {
+        // An address with ?v=... never changes its content
+        if (cached && url.search) return cached;
         if (cached) {
           // Refresh cache silently in the background
           fetch(request)
             .then((response) => {
               if (response && response.ok) {
-                caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone()));
+                caches.open(CACHE_NAME).then((cache) => cache.put(request, response));
               }
             })
             .catch(() => {});
@@ -84,7 +82,10 @@ self.addEventListener('fetch', (event) => {
         return fetch(request).then((response) => {
           if (response && response.ok) {
             const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+            // Replaces the copy of an earlier version of the same file
+            caches.open(CACHE_NAME).then((cache) =>
+              cache.delete(request, { ignoreSearch: true }).then(() => cache.put(request, copy))
+            );
           }
           return response;
         });
@@ -99,4 +100,33 @@ self.addEventListener('fetch', (event) => {
       fetch(request).catch(() => caches.match('./offline.html'))
     );
   }
+});
+
+// Dose alarm sent by the server (cron/send_alarms.php), also while the app is closed
+self.addEventListener('push', (event) => {
+  let message = {};
+  try {
+    message = event.data ? event.data.json() : {};
+  } catch (e) {}
+  event.waitUntil(
+    self.registration.showNotification(message.title || 'Time for your medicines', {
+      body: message.body || 'Open the app to see your doses.',
+      tag: message.tag || 'mm-alarm',
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [400, 150, 400, 150, 400],
+      icon: './assets/icons/icon-192.png'
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const today = new URL('modules/dashboard/index.php', self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window' }).then((windows) => {
+      const open = windows.find((client) => client.url.startsWith(today));
+      return open ? open.focus() : self.clients.openWindow(today);
+    })
+  );
 });

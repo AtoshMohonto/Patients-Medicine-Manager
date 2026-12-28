@@ -10,6 +10,10 @@ declare(strict_types=1);
  *   2. Set APP_BASE_URL to '' (for root domain/subdomain) or '/health'
  *      (for subfolder deployment), or keep 'auto' for automatic detection.
  *   3. Fill in your Hostinger MySQL credentials in the 'production' block.
+ *   4. Set APP_CONTACT_EMAIL below (contact on the privacy page). For "Forgot password"
+ *      emails also set APP_SITE_URL, MAIL_FROM and SMTP_PASS.
+ *   5. Open the site and register right away: on an empty database the FIRST
+ *      account created becomes the admin, every later account is a normal user.
  * ============================================================================
  */
 
@@ -35,6 +39,33 @@ if (!defined('APP_SHORT_NAME')) {
     define('APP_SHORT_NAME', 'MediManager');
 }
 
+// Shown on the privacy page as the contact for questions about personal data, e.g. 'privacy@yourdomain.com'
+if (!defined('APP_CONTACT_EMAIL')) {
+    define('APP_CONTACT_EMAIL', getenv('APP_CONTACT_EMAIL') ?: '');
+}
+
+// The site's own address, e.g. 'https://mediman.yourdomain.com'. Needed on live hosting for
+// "Forgot password" emails, so that nobody can make them point to another website.
+if (!defined('APP_SITE_URL')) {
+    define('APP_SITE_URL', rtrim((string) (getenv('APP_SITE_URL') ?: ''), '/'));
+}
+
+// Sender of "Forgot password" emails: a mailbox you created in hPanel -> Emails,
+// e.g. 'no-reply@yourdomain.com'. Empty = the feature is off and only the admin can reset passwords.
+if (!defined('MAIL_FROM')) {
+    define('MAIL_FROM', getenv('MAIL_FROM') ?: '');
+}
+// Password of that mailbox. With it, mail goes out through the SMTP server below, which reaches
+// the inbox more reliably. Empty = PHP's own mail() is used.
+if (!defined('SMTP_PASS')) {
+    define('SMTP_PASS', getenv('SMTP_PASS') ?: '');
+    define('SMTP_HOST', getenv('SMTP_HOST') ?: 'smtp.hostinger.com');
+    define('SMTP_PORT', (int) (getenv('SMTP_PORT') ?: 465));
+}
+
+// Date on the privacy and terms pages: change it when their text changes
+const LEGAL_UPDATED = '29 December 2026';
+
 // Default timezone (change if needed, e.g. 'Asia/Dhaka', 'UTC')
 date_default_timezone_set(getenv('APP_TIMEZONE') ?: 'Asia/Dhaka');
 
@@ -43,7 +74,7 @@ if (APP_ENV === 'production') {
     ini_set('display_errors', '0');
     ini_set('display_startup_errors', '0');
     ini_set('log_errors', '1');
-    error_reporting(E_ALL & ~E_DEPRECATED & ~E_STRICT);
+    error_reporting(E_ALL & ~E_DEPRECATED);
 } else {
     ini_set('display_errors', '1');
     ini_set('display_startup_errors', '1');
@@ -73,6 +104,20 @@ function isProduction(): bool
     return APP_ENV === 'production';
 }
 
+/**
+ * Make MySQL NOW()/TIMESTAMP use the same timezone as PHP. Hosting servers usually
+ * run in UTC, which would otherwise show logged times six hours off. Strict mode makes
+ * XAMPP and live hosting behave the same: bad values are refused, never cut off silently.
+ */
+function syncDbTimezone(PDO $pdo): void
+{
+    try {
+        $pdo->exec("SET time_zone = '" . date('P') . "', sql_mode = CONCAT(@@sql_mode, ',STRICT_TRANS_TABLES')");
+    } catch (Throwable $e) {
+        error_log('[MedManager DB Timezone] ' . $e->getMessage());
+    }
+}
+
 function getDbConnection(): PDO
 {
     static $pdo = null;
@@ -95,6 +140,7 @@ function getDbConnection(): PDO
         $dsn = "mysql:host={$databaseHost};port={$databasePort};dbname={$databaseName};charset=utf8mb4";
         try {
             $pdo = new PDO($dsn, $databaseUser, $databasePass, $options);
+            syncDbTimezone($pdo);
             return $pdo;
         } catch (PDOException $e) {
             error_log('[MedManager DB Error] ' . $e->getMessage());
@@ -143,6 +189,8 @@ function getDbConnection(): PDO
                 : 'Database connection failed: ' . ($lastException?->getMessage() ?? 'Unknown error')
         );
     }
+
+    syncDbTimezone($pdo);
 
     // Run schema bootstrap ONCE when core tables are missing (never on every request)
     bootstrapLocalSchemaIfNeeded($pdo);

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/../medicines/medicine_db.php';
+require_once __DIR__ . '/../../includes/reminders.php';
 
 requireAuth();
 
@@ -26,6 +27,21 @@ foreach ($shops as $s) {
 
 $preselectMedId = isset($_GET['medicine_id']) ? (int) $_GET['medicine_id'] : 0;
 $preselectShopName = trim((string) ($_GET['shop'] ?? ''));
+$preselectName = isset($medById[$preselectMedId]) ? (string) $medById[$preselectMedId]['medicine_name'] : '';
+
+// Opened from a buy reminder: fill in what it knows, and complete it when the purchase is saved
+$reminderId = 0;
+if (isset($_GET['reminder'])) {
+    $stmt = $pdo->prepare('SELECT id, medicine_id, medicine_name, preferred_shop FROM medicine_reminders WHERE id = ? AND user_id = ? AND status = "pending" LIMIT 1');
+    $stmt->execute([(int) $_GET['reminder'], $userId]);
+    if ($reminder = $stmt->fetch()) {
+        $reminderId = (int) $reminder['id'];
+        $preselectMedId = (int) $reminder['medicine_id'];
+        $preselectName = (string) $reminder['medicine_name'];
+        $preselectShopName = (string) $reminder['preferred_shop'];
+    }
+}
+$openBuyForm = $preselectMedId > 0 || $preselectShopName !== '' || $reminderId > 0;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!verifyCsrf()) {
@@ -155,7 +171,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $discountFlat,
                         $totalPrice,
                         $unitNetPrice,
-                        $purchaseDate !== '' ? $purchaseDate : date('Y-m-d'),
+                        validDate($purchaseDate) ?? date('Y-m-d'),
                         $addToStock,
                         $notes !== '' ? $notes : null,
                     ]);
@@ -164,8 +180,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         adjustMedicineStock($medicineId, $userId, $quantity);
                     }
 
+                    $reminderNote = completeReminder($pdo, $userId, (int) ($_POST['reminder_id'] ?? 0));
                     $pdo->commit();
-                    setFlash('success', $addToStock && $medicineId !== null ? 'Purchase logged and stock updated.' : 'Purchase logged.');
+                    setFlash('success', ($addToStock && $medicineId !== null ? 'Purchase logged and stock updated.' : 'Purchase logged.') . ($reminderNote !== null ? ' ' . $reminderNote : ''));
                     header('Location: ' . appUrl('modules/purchases/index.php'));
                     exit;
                 } catch (Throwable $e) {
@@ -187,20 +204,20 @@ $stmt->execute([$userId]);
 $purchases = $stmt->fetchAll();
 
 // Monthly stats
-$monthStart = date('Y-m-01');
-$monthlySpent = 0.0;
-$totalSaved = 0.0;
+// Summed in SQL because $purchases only holds the latest 100 rows
+$stmt = $pdo->prepare(
+    'SELECT COALESCE(SUM(CASE WHEN purchase_date >= ? THEN total_price ELSE 0 END), 0) AS monthly,
+            COALESCE(SUM(GREATEST(0, unit_mrp * quantity - total_price)), 0) AS saved
+     FROM medicine_purchases WHERE user_id = ?'
+);
+$stmt->execute([date('Y-m-01'), $userId]);
+$totals = $stmt->fetch();
+$monthlySpent = (float) $totals['monthly'];
+$totalSaved = (float) $totals['saved'];
 
 // Build shop comparison map grouped by medicine name (case-insensitive)
 $comparison = [];
 foreach ($purchases as $p) {
-    $gross = (float) $p['unit_mrp'] * (int) $p['quantity'];
-    $saved = max(0.0, $gross - (float) $p['total_price']);
-    $totalSaved += $saved;
-    if ($p['purchase_date'] >= $monthStart) {
-        $monthlySpent += (float) $p['total_price'];
-    }
-
     $medKey = mb_strtolower(trim((string) $p['medicine_name']));
     $shopKey = mb_strtolower(trim((string) $p['shop_name']));
     if (!isset($comparison[$medKey])) {
@@ -378,7 +395,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete_purchase">
                                         <input type="hidden" name="purchase_id" value="<?= (int) $p['id'] ?>">
-                                        <button type="submit" class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 cursor-pointer" title="Delete">
+                                        <button type="submit" class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 cursor-pointer" title="Delete">
                                             <?= icon('trash', 'w-3.5 h-3.5') ?>
                                         </button>
                                     </form>
@@ -443,7 +460,7 @@ require_once __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Log Purchase Modal -->
-<div id="buy-modal" class="modal-backdrop no-print <?= ($preselectMedId > 0 || $preselectShopName !== '') ? 'is-open' : '' ?>" aria-hidden="<?= ($preselectMedId > 0 || $preselectShopName !== '') ? 'false' : 'true' ?>" role="dialog" aria-modal="true" aria-labelledby="buy-modal-title">
+<div id="buy-modal" class="modal-backdrop no-print <?= $openBuyForm ? 'is-open' : '' ?>" aria-hidden="<?= $openBuyForm ? 'false' : 'true' ?>" role="dialog" aria-modal="true" aria-labelledby="buy-modal-title">
     <div class="modal-panel max-w-lg">
         <div class="mx-auto mb-3 h-1.5 w-10 rounded-full bg-slate-200 md:hidden"></div>
         <div class="flex items-center justify-between mb-4">
@@ -456,6 +473,7 @@ require_once __DIR__ . '/../../includes/header.php';
         <form class="space-y-3.5" method="post" action="<?= e(appUrl('modules/purchases/index.php')) ?>">
             <?= csrfField() ?>
             <input type="hidden" name="action" value="create_purchase">
+            <input type="hidden" name="reminder_id" value="<?= $reminderId ?>">
 
             <div class="grid gap-3 sm:grid-cols-2">
                 <div>
@@ -471,7 +489,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">Medicine name</label>
-                    <input id="buy-med-name" type="text" name="medicine_name" class="app-input" data-catalog-input autocomplete="off" value="<?= e($preselectMedId > 0 && isset($medById[$preselectMedId]) ? $medById[$preselectMedId]['medicine_name'] : '') ?>" placeholder="Search medicine or type..." required>
+                    <input id="buy-med-name" type="text" name="medicine_name" class="app-input" data-catalog-input autocomplete="off" maxlength="150" value="<?= e($preselectName) ?>" placeholder="Search medicine or type..." required>
                 </div>
             </div>
 
@@ -489,7 +507,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 </div>
                 <div>
                     <label class="mb-1 block text-xs font-medium text-slate-600">Shop / Pharmacy name</label>
-                    <input id="buy-shop-name" type="text" name="shop_name" class="app-input" value="<?= e($preselectShopName) ?>" placeholder="e.g. Lazz Pharma" required>
+                    <input id="buy-shop-name" type="text" name="shop_name" maxlength="120" class="app-input" value="<?= e($preselectShopName) ?>" placeholder="e.g. Lazz Pharma" required>
                 </div>
             </div>
 
@@ -563,12 +581,12 @@ require_once __DIR__ . '/../../includes/header.php';
             <?= csrfField() ?>
             <input type="hidden" name="action" value="create_shop">
             <div class="grid gap-2.5 sm:grid-cols-2">
-                <input type="text" name="shop_name" class="app-input" placeholder="Pharmacy name" required>
+                <input type="text" name="shop_name" maxlength="120" class="app-input" placeholder="Pharmacy name" required>
                 <input type="number" min="0" max="100" step="0.1" name="default_discount_pct" class="app-input tabular-nums" placeholder="Typical discount %">
             </div>
             <div class="grid gap-2.5 sm:grid-cols-2">
-                <input type="tel" name="phone" class="app-input" placeholder="Phone (optional)">
-                <input type="text" name="location" class="app-input" placeholder="Location (optional)">
+                <input type="tel" name="phone" maxlength="40" class="app-input" placeholder="Phone (optional)">
+                <input type="text" name="location" maxlength="180" class="app-input" placeholder="Location (optional)">
             </div>
             <button type="submit" class="btn-primary w-full">Add Pharmacy</button>
         </form>

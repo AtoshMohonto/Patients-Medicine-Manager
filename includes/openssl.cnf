@@ -1,0 +1,5 @@
+# Minimal OpenSSL configuration. PHP needs one to create keys, and XAMPP on Windows
+# often cannot find its own. Used by includes/web_push.php only.
+[req]
+distinguished_name = dn
+[dn]

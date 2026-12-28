@@ -9,8 +9,7 @@ declare(strict_types=1);
 function seedMedicineCatalogIfEmpty(PDO $pdo): void
 {
     try {
-        $count = (int) $pdo->query('SELECT COUNT(*) FROM medicine_catalog')->fetchColumn();
-        if ($count > 0) {
+        if ($pdo->query('SELECT 1 FROM medicine_catalog LIMIT 1')->fetchColumn() !== false) {
             return;
         }
     } catch (Throwable $e) {

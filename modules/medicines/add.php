@@ -16,9 +16,13 @@ $stmt->execute([$userId]);
 $familyMembers = $stmt->fetchAll();
 $allowedFamilyIds = array_map('intval', array_column($familyMembers, 'id'));
 
-$stmt = $pdo->prepare('SELECT id, medication_name, doctor_name FROM prescriptions WHERE user_id = ? ORDER BY created_at DESC');
+$stmt = $pdo->prepare('SELECT id, medication_name, doctor_name FROM prescriptions WHERE user_id = ? ORDER BY created_at DESC, id DESC');
 $stmt->execute([$userId]);
 $prescriptions = $stmt->fetchAll();
+foreach ($prescriptions as &$rx) {
+    $rx['doctor_label'] = doctorLabel($rx['doctor_name'], '');
+}
+unset($rx);
 $allowedPrescriptionIds = array_map('intval', array_column($prescriptions, 'id'));
 
 $error = null;
@@ -46,6 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $strength = trim((string) ($row['dosage_strength'] ?? ''));
             $frequency = trim((string) ($row['intake_frequency'] ?? ''));
             $stockQty = max(0, (int) ($row['stock_quantity'] ?? 0));
+            $lowLimit = trim((string) ($row['low_stock_limit'] ?? ''));
             $expiryDate = trim((string) ($row['expiry_date'] ?? ''));
             $startDate = trim((string) ($row['start_date'] ?? date('Y-m-d')));
             $durationUnit = trim((string) ($row['duration_unit'] ?? 'lifetime'));
@@ -83,6 +88,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $errors[] = "Medicine #{$rowNum}: expiry date is invalid.";
                 }
             }
+            if (($startDate !== '' && validDate($startDate) === null) || ($openedDate !== '' && validDate($openedDate) === null)) {
+                $errors[] = "Medicine #{$rowNum}: start or opened date is invalid.";
+            }
             if (!in_array($durationUnit, $durationUnits, true)) {
                 $durationUnit = 'lifetime';
             }
@@ -111,6 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'dosage_strength' => $strength,
                 'intake_frequency' => $frequency,
                 'stock_quantity' => $stockQty,
+                'low_stock_limit' => $lowLimit === '' ? null : max(0, min(100000, (int) $lowLimit)),
                 'expiry_date' => $expiryDate !== '' ? $expiryDate : null,
                 'start_date' => $startDate !== '' ? $startDate : null,
                 'duration_value' => $durationValue,
@@ -215,11 +224,11 @@ require_once __DIR__ . '/../../includes/header.php';
   'use strict';
 
   var FORM_TYPES = <?= json_encode($formTypes) ?>;
-  var FAMILY_MEMBERS = <?= json_encode($familyMembers) ?>;
-  var PRESCRIPTIONS = <?= json_encode($prescriptions) ?>;
+  var FAMILY_MEMBERS = <?= json_encode($familyMembers, JSON_HEX_TAG) ?>;
+  var PRESCRIPTIONS = <?= json_encode($prescriptions, JSON_HEX_TAG) ?>;
   var TODAY = <?= json_encode(date('Y-m-d')) ?>;
-  var QUICK_FREQS = ['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'Once a month'];
-  var INITIAL_ROWS = <?= json_encode($submittedRows) ?>;
+  var QUICK_FREQS = ['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'As needed (PRN)', 'Once a month'];
+  var INITIAL_ROWS = <?= json_encode($submittedRows, JSON_HEX_TAG) ?>;
 
   var container = document.getElementById('medRowsContainer');
   var addBtn = document.getElementById('addAnotherMedBtn');
@@ -263,7 +272,7 @@ require_once __DIR__ . '/../../includes/header.php';
     }).join('');
 
     var rxOpts = '<option value="">None</option>' + PRESCRIPTIONS.map(function (p) {
-      var label = (p.medication_name || ('Prescription #' + p.id)) + (p.doctor_name ? ' — Dr. ' + p.doctor_name : '');
+      var label = (p.medication_name || ('Prescription #' + p.id)) + (p.doctor_label ? ' — ' + p.doctor_label : '');
       return '<option value="' + p.id + '"' + (String(data.prescription_id || '') === String(p.id) ? ' selected' : '') + '>' + esc(label) + '</option>';
     }).join('');
 
@@ -281,7 +290,7 @@ require_once __DIR__ . '/../../includes/header.php';
       '<div class="grid gap-4 sm:grid-cols-2">' +
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Medicine name</label>' +
-          '<input type="text" name="items[' + idx + '][medicine_name]" class="app-input" data-catalog-input autocomplete="off" value="' + esc(data.medicine_name) + '" placeholder="Search brand or generic..." required>' +
+          '<input type="text" name="items[' + idx + '][medicine_name]" maxlength="150" class="app-input" data-catalog-input autocomplete="off" value="' + esc(data.medicine_name) + '" placeholder="Search brand or generic..." required>' +
         '</div>' +
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Form</label>' +
@@ -289,12 +298,13 @@ require_once __DIR__ . '/../../includes/header.php';
         '</div>' +
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Dosage strength</label>' +
-          '<input type="text" name="items[' + idx + '][dosage_strength]" class="app-input" value="' + esc(data.dosage_strength) + '" placeholder="e.g. 500mg, 10ml, 100 IU" required>' +
+          '<input type="text" name="items[' + idx + '][dosage_strength]" maxlength="50" class="app-input" value="' + esc(data.dosage_strength) + '" placeholder="e.g. 500mg, 10ml, 100 IU" required>' +
         '</div>' +
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Intake frequency <span class="text-xs font-normal text-slate-400">(select or type)</span></label>' +
-          '<input type="text" list="frequency-presets" name="items[' + idx + '][intake_frequency]" class="app-input freq-input" value="' + esc(data.intake_frequency) + '" placeholder="Choose or write custom..." required>' +
+          '<input type="text" list="frequency-presets" name="items[' + idx + '][intake_frequency]" maxlength="100" class="app-input freq-input" value="' + esc(data.intake_frequency) + '" placeholder="Choose or write custom..." required>' +
           '<div class="mt-2 flex flex-wrap gap-1.5">' + freqChips + '</div>' +
+          '<p class="mt-1.5 text-[11px] text-slate-500">Morning-noon-night such as 1-0-1, &quot;Every 8 hours&quot;, or times such as 06:00, 14:00 put it on Today and in the alarms. For anything else, use a prescription or a reminder.</p>' +
         '</div>' +
 
         // Duration Type (Lifetime / Days / Months)
@@ -322,6 +332,10 @@ require_once __DIR__ . '/../../includes/header.php';
           '<input type="number" min="0" inputmode="numeric" name="items[' + idx + '][stock_quantity]" class="app-input tabular-nums" value="' + esc(data.stock_quantity != null ? data.stock_quantity : '0') + '">' +
         '</div>' +
         '<div>' +
+          '<label class="mb-1.5 block text-sm font-medium text-slate-700">Low stock alert below</label>' +
+          '<input type="number" min="0" inputmode="numeric" name="items[' + idx + '][low_stock_limit]" class="app-input tabular-nums" value="' + esc(data.low_stock_limit) + '" placeholder="10">' +
+        '</div>' +
+        '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Expiry date</label>' +
           '<input type="date" name="items[' + idx + '][expiry_date]" class="app-input" value="' + esc(data.expiry_date) + '">' +
         '</div>' +
@@ -345,7 +359,7 @@ require_once __DIR__ . '/../../includes/header.php';
           '</label>' +
           '<label class="flex items-start gap-2.5 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 cursor-pointer">' +
             '<input type="hidden" name="items[' + idx + '][deduct_on_take]" value="0">' +
-            '<input type="checkbox" name="items[' + idx + '][deduct_on_take]" value="1" class="deduct-toggle mt-0.5 h-4 w-4 accent-teal-700"' + ((data.form_type === 'Drops' || data.form_type === 'Syrup' || data.form_type === 'Inhaler' || data.form_type === 'Ointment') ? '' : ' checked') + '>' +
+            '<input type="checkbox" name="items[' + idx + '][deduct_on_take]" value="1" class="deduct-toggle mt-0.5 h-4 w-4 accent-teal-700"' + (data.deduct_on_take === 0 ? '' : ' checked') + '>' +
             '<span>' +
               '<span class="block text-xs font-semibold text-slate-800">Auto-minus stock when taken</span>' +
               '<span class="block text-[11px] text-slate-500">On for tablets/capsules; off for drops/syrup bottles.</span>' +

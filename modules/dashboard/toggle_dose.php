@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../includes/auth.php';
+require_once __DIR__ . '/../../includes/schedule.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -41,14 +42,13 @@ $familyMemberId = ($familyMemberIdRaw === null || $familyMemberIdRaw === '' || (
     : (int) $familyMemberIdRaw;
 $explicitInvId = !empty($payload['inventory_medicine_id']) ? (int) $payload['inventory_medicine_id'] : null;
 $medicationDate = trim((string) ($payload['medication_date'] ?? date('Y-m-d')));
-if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $medicationDate)) {
+if (validDate($medicationDate) === null) {
     $medicationDate = date('Y-m-d');
 }
 
-$allowedPeriods = ['morning', 'afternoon', 'evening'];
 $allowedStatuses = ['pending', 'taken'];
 
-if ($medicationName === '' || !in_array($dosePeriod, $allowedPeriods, true) || !in_array($status, $allowedStatuses, true)) {
+if ($medicationName === '' || !isDosePeriod($dosePeriod) || !in_array($status, $allowedStatuses, true)) {
     http_response_code(400);
     echo json_encode(['ok' => false, 'error' => 'Invalid dose details.']);
     exit;
@@ -59,6 +59,8 @@ $deductQty = parseDoseCount($doseLabel);
 try {
     $pdo = getDbConnection();
     $pdo->beginTransaction();
+    // One dose change at a time per account, so a double tap or two phones cannot log or deduct twice
+    $pdo->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE')->execute([$userId]);
 
     // Verify ownership of family_member_id if provided
     if ($familyMemberId !== null) {
@@ -86,9 +88,13 @@ try {
     $existingStmt->execute([$userId, $familyMemberId, $medicationName, $dosePeriod, $medicationDate]);
     $existingRow = $existingStmt->fetch();
 
+    $wasDeducted = $existingRow && (int) $existingRow['stock_deducted'] === 1;
+    // Undoing a deducted dose must refill the same medicine it was taken from, never a lookalike.
+    $isRestore = $status === 'pending' && $wasDeducted;
+
     // Resolve matching inventory medicine (explicit link -> shared name match -> member name match)
     $invRow = null;
-    $targetInvId = $explicitInvId ?: ($existingRow && !empty($existingRow['inventory_medicine_id']) ? (int) $existingRow['inventory_medicine_id'] : null);
+    $targetInvId = (!$isRestore && $explicitInvId) ? $explicitInvId : ($existingRow && !empty($existingRow['inventory_medicine_id']) ? (int) $existingRow['inventory_medicine_id'] : null);
 
     if ($targetInvId !== null) {
         $st = $pdo->prepare('SELECT id, medicine_name, stock_quantity, is_shared, deduct_on_take, form_type FROM medicines WHERE id = ? AND user_id = ? LIMIT 1 FOR UPDATE');
@@ -96,7 +102,7 @@ try {
         $invRow = $st->fetch() ?: null;
     }
 
-    if ($invRow === null) {
+    if ($invRow === null && !$isRestore) {
         // Fallback smart match: prefers shared family stock (e.g. Father & Mother sharing gas tablet)
         $cleanName = mb_strtolower($medicationName);
         $st = $pdo->prepare(
@@ -115,7 +121,6 @@ try {
         $invRow = $st->fetch() ?: null;
     }
 
-    $wasDeducted = $existingRow ? ((int) $existingRow['stock_deducted'] === 1) : false;
     $prevDeductQty = $existingRow ? max(1, (int) $existingRow['deduct_qty']) : $deductQty;
     $newStockDeducted = $wasDeducted ? 1 : 0;
     $finalInvId = $invRow ? (int) $invRow['id'] : null;
@@ -123,8 +128,10 @@ try {
     $stockChanged = false;
 
     // Deduct stock when transitioning to TAKEN (only if deduct_on_take=1 and not already deducted)
-    if ($status === 'taken' && !$wasDeducted && $invRow && (int) $invRow['deduct_on_take'] === 1) {
-        $newStock = max(0, (int) $invRow['stock_quantity'] - $deductQty);
+    if ($status === 'taken' && !$wasDeducted && $invRow && (int) $invRow['deduct_on_take'] === 1 && (int) $invRow['stock_quantity'] > 0) {
+        // Remember what was really removed, so undo cannot create stock that never existed.
+        $deductQty = min($deductQty, (int) $invRow['stock_quantity']);
+        $newStock = (int) $invRow['stock_quantity'] - $deductQty;
         $pdo->prepare('UPDATE medicines SET stock_quantity = ? WHERE id = ? AND user_id = ?')
             ->execute([$newStock, $finalInvId, $userId]);
         $newStockDeducted = 1;
@@ -132,12 +139,14 @@ try {
     }
 
     // Restore stock when toggling back to PENDING (only if previously deducted)
-    if ($status === 'pending' && $wasDeducted && $invRow) {
-        $newStock = (int) $invRow['stock_quantity'] + $prevDeductQty;
-        $pdo->prepare('UPDATE medicines SET stock_quantity = ? WHERE id = ? AND user_id = ?')
-            ->execute([$newStock, $finalInvId, $userId]);
+    if ($isRestore) {
         $newStockDeducted = 0;
-        $stockChanged = true;
+        if ($invRow) {
+            $newStock = (int) $invRow['stock_quantity'] + $prevDeductQty;
+            $pdo->prepare('UPDATE medicines SET stock_quantity = ? WHERE id = ? AND user_id = ?')
+                ->execute([$newStock, $finalInvId, $userId]);
+            $stockChanged = true;
+        }
     }
 
     if ($existingRow) {
@@ -148,8 +157,9 @@ try {
         );
         $update->execute([
             $status,
-            $finalInvId,
-            $status === 'taken' ? $deductQty : $prevDeductQty,
+            // While stock is still deducted, keep pointing at the medicine it came from.
+            $wasDeducted && !$isRestore ? $existingRow['inventory_medicine_id'] : $finalInvId,
+            $status === 'taken' && !$wasDeducted ? $deductQty : $prevDeductQty,
             $newStockDeducted,
             (int) $existingRow['id'],
             $userId,

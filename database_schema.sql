@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(150) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
   role ENUM('admin','patient') NOT NULL DEFAULT 'patient',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  must_change_password TINYINT(1) NOT NULL DEFAULT 0,
+  last_login_at DATETIME NULL,
+  language VARCHAR(5) NOT NULL DEFAULT 'en',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -78,6 +82,8 @@ CREATE TABLE IF NOT EXISTS prescription_items (
   morning_dose VARCHAR(50) NOT NULL DEFAULT '0',
   noon_dose VARCHAR(50) NOT NULL DEFAULT '0',
   night_dose VARCHAR(50) NOT NULL DEFAULT '0',
+  dose_times VARCHAR(100) NULL,
+  times_dose VARCHAR(50) NULL,
   timing ENUM('Before Meal','After Meal','Any Time') NOT NULL DEFAULT 'Any Time',
   duration_days INT NOT NULL DEFAULT 7,
   duration_value INT NULL,
@@ -123,7 +129,7 @@ CREATE TABLE IF NOT EXISTS medical_tests (
   INDEX idx_medical_tests_user (user_id),
   CONSTRAINT fk_medical_tests_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_medical_tests_family FOREIGN KEY (family_member_id) REFERENCES family_members(id) ON DELETE CASCADE,
-  CONSTRAINT fk_medical_tests_prescription FOREIGN KEY (prescription_id) REFERENCES prescriptions(id) ON DELETE CASCADE
+  CONSTRAINT fk_medical_tests_prescription FOREIGN KEY (prescription_id) REFERENCES prescriptions(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS test_results (
@@ -150,7 +156,7 @@ CREATE TABLE IF NOT EXISTS daily_medications (
   family_member_id INT NULL,
   inventory_medicine_id INT NULL,
   medication_name VARCHAR(150) NOT NULL,
-  dose_period ENUM('morning','afternoon','evening') NOT NULL,
+  dose_period VARCHAR(10) NOT NULL,
   medication_date DATE NOT NULL,
   status ENUM('pending','taken') NOT NULL DEFAULT 'pending',
   deduct_qty INT NOT NULL DEFAULT 1,
@@ -160,6 +166,7 @@ CREATE TABLE IF NOT EXISTS daily_medications (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_daily_meds_lookup (user_id, medication_date),
+  INDEX idx_daily_meds_date (medication_date, status),
   CONSTRAINT fk_daily_medications_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_daily_medications_family FOREIGN KEY (family_member_id) REFERENCES family_members(id) ON DELETE CASCADE,
   UNIQUE KEY uq_daily_medication_day (user_id, family_member_id, medication_name, dose_period, medication_date)
@@ -173,6 +180,7 @@ CREATE TABLE IF NOT EXISTS medicines (
   dosage_strength VARCHAR(50) NOT NULL,
   intake_frequency VARCHAR(100) NOT NULL,
   stock_quantity INT NOT NULL DEFAULT 0,
+  low_stock_limit INT NULL,
   expiry_date DATE NULL,
   start_date DATE NULL,
   duration_value INT NULL,
@@ -190,7 +198,7 @@ CREATE TABLE IF NOT EXISTS medicines (
   INDEX idx_medicines_user (user_id),
   CONSTRAINT fk_medicines_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_medicines_family FOREIGN KEY (family_member_id) REFERENCES family_members(id) ON DELETE CASCADE,
-  CONSTRAINT fk_medicines_prescription FOREIGN KEY (prescription_id) REFERENCES prescriptions(id) ON DELETE CASCADE
+  CONSTRAINT fk_medicines_prescription FOREIGN KEY (prescription_id) REFERENCES prescriptions(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS shops (
@@ -265,6 +273,105 @@ CREATE TABLE IF NOT EXISTS medicine_catalog (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_catalog_brand (brand_name),
   INDEX idx_catalog_generic (generic_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(150) NOT NULL,
+  ip_address VARCHAR(45) NOT NULL,
+  attempted_at INT UNSIGNED NOT NULL,
+  INDEX idx_attempts_email (email, attempted_at),
+  INDEX idx_attempts_ip (ip_address, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key VARCHAR(64) NOT NULL PRIMARY KEY,
+  setting_value TEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS alarm_settings (
+  user_id INT NOT NULL PRIMARY KEY,
+  enabled TINYINT(1) NOT NULL DEFAULT 0,
+  morning_time TIME NOT NULL DEFAULT '08:00:00',
+  noon_time TIME NOT NULL DEFAULT '14:00:00',
+  night_time TIME NOT NULL DEFAULT '21:00:00',
+  CONSTRAINT fk_alarm_settings_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS alarm_log (
+  user_id INT NOT NULL,
+  slot_key VARCHAR(40) NOT NULL,
+  sent_at INT UNSIGNED NOT NULL,
+  PRIMARY KEY (user_id, slot_key),
+  CONSTRAINT fk_alarm_log_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  endpoint_hash CHAR(64) NOT NULL,
+  endpoint TEXT NOT NULL,
+  p256dh VARCHAR(120) NOT NULL,
+  auth VARCHAR(40) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_push_endpoint (endpoint_hash),
+  INDEX idx_push_user (user_id),
+  CONSTRAINT fk_push_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS vital_readings (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  family_member_id INT NULL,
+  kind ENUM('bp','sugar') NOT NULL,
+  value1 DECIMAL(6,2) NOT NULL,
+  value2 DECIMAL(6,2) NULL,
+  pulse INT NULL,
+  unit VARCHAR(10) NOT NULL,
+  context ENUM('fasting','before_meal','after_meal','bedtime','random') NULL,
+  measured_at DATETIME NOT NULL,
+  notes VARCHAR(255) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_vitals_user (user_id, kind, measured_at),
+  CONSTRAINT fk_vitals_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_vitals_family FOREIGN KEY (family_member_id) REFERENCES family_members(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS care_links (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  caregiver_id INT NULL,
+  invite_code CHAR(32) NULL,
+  invite_expires INT UNSIGNED NULL,
+  delay_minutes INT NOT NULL DEFAULT 60,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_care_invite (invite_code),
+  UNIQUE KEY uq_care_pair (user_id, caregiver_id),
+  INDEX idx_care_caregiver (caregiver_id),
+  CONSTRAINT fk_care_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_care_caregiver FOREIGN KEY (caregiver_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash CHAR(64) NOT NULL PRIMARY KEY,
+  user_id INT NOT NULL,
+  created_at INT UNSIGNED NOT NULL,
+  INDEX idx_resets_user (user_id),
+  CONSTRAINT fk_resets_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS report_shares (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  family_member_id INT NULL,
+  token_hash CHAR(64) NOT NULL,
+  days INT NOT NULL DEFAULT 30,
+  expires_at INT UNSIGNED NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_report_token (token_hash),
+  INDEX idx_report_user (user_id),
+  CONSTRAINT fk_report_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_report_family FOREIGN KEY (family_member_id) REFERENCES family_members(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 SET FOREIGN_KEY_CHECKS = 1;

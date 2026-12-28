@@ -30,16 +30,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $medicines = getAllMedicines($userId);
+$daysLeft = stockDaysLeft(dailyScheduleItems(getDbConnection(), $userId), $medicines);
 
 $totalCount = count($medicines);
 $lowStockCount = 0;
 $expiredCount = 0;
 
 foreach ($medicines as $medicine) {
-    if (medicineIsLowStock((int) $medicine['stock_quantity'])) {
+    if (medicineIsLowStock($medicine)) {
         $lowStockCount++;
     }
-    if (medicineIsExpired($medicine['expiry_date'])) {
+    if (medicineIsExpired($medicine['expiry_date']) || (computeOpenedStatus($medicine)['is_expired'] ?? false)) {
         $expiredCount++;
     }
 }
@@ -58,7 +59,11 @@ require_once __DIR__ . '/../../includes/header.php';
                     <h1 class="text-2xl font-bold tracking-tight text-slate-900">Medicines</h1>
                     <p class="mt-0.5 text-sm text-slate-500">Stock levels, course duration, lifetime meds, and expiry status.</p>
                 </div>
-                <div class="flex gap-2">
+                <div class="flex flex-wrap gap-2">
+                    <a href="<?= e(appUrl('modules/data/index.php')) ?>" class="btn-secondary w-full sm:w-auto">
+                        <?= icon('upload', 'w-4 h-4') ?>
+                        <span>Import / Export CSV</span>
+                    </a>
                     <a href="<?= e(appUrl('modules/purchases/index.php')) ?>" class="btn-secondary flex-1 sm:flex-none">
                         <?= icon('shopping-bag', 'w-4 h-4') ?>
                         <span>Log Buy</span>
@@ -133,7 +138,7 @@ require_once __DIR__ . '/../../includes/header.php';
                     <div class="md:hidden space-y-3">
                         <?php foreach ($medicines as $medicine):
                             $isExpired = medicineIsExpired($medicine['expiry_date']);
-                            $isLowStock = medicineIsLowStock((int) $medicine['stock_quantity']);
+                            $isLowStock = medicineIsLowStock($medicine);
                             $dur = computeCourseDuration($medicine);
                             $openStatus = computeOpenedStatus($medicine);
                             $eyeLabel = eyeTargetLabel($medicine['eye_target'] ?? null);
@@ -183,6 +188,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <div class="rounded-xl bg-white border border-slate-200/70 p-2.5">
                                         <p class="text-slate-400">Stock</p>
                                         <p class="mt-0.5 font-bold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?></p>
+                                        <?php if (isset($daysLeft[(int) $medicine['id']])): ?><p class="mt-0.5 text-[11px] text-slate-500"><?= e(stockDaysLabel($daysLeft[(int) $medicine['id']])) ?></p><?php endif; ?>
                                     </div>
                                     <div class="rounded-xl bg-white border border-slate-200/70 p-2.5">
                                         <p class="text-slate-400">Duration</p>
@@ -246,10 +252,11 @@ require_once __DIR__ . '/../../includes/header.php';
                             <tbody class="divide-y divide-slate-100">
                                 <?php foreach ($medicines as $medicine):
                                     $isExpired = medicineIsExpired($medicine['expiry_date']);
-                                    $isLowStock = medicineIsLowStock((int) $medicine['stock_quantity']);
+                                    $isLowStock = medicineIsLowStock($medicine);
                                     $dur = computeCourseDuration($medicine);
                                     $statusTokens = [];
-                                    if ($isExpired) $statusTokens[] = 'expired';
+                                    $dOpen = computeOpenedStatus($medicine);
+                                    if ($isExpired || ($dOpen && $dOpen['is_expired'])) $statusTokens[] = 'expired';
                                     if ($isLowStock) $statusTokens[] = 'low-stock';
                                     if ($dur['is_lifetime']) $statusTokens[] = 'lifetime';
                                     if (!$isExpired && !$isLowStock) $statusTokens[] = 'in-stock';
@@ -276,7 +283,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 <?= e($medicine['form_type']) ?> · <?= e($medicine['dosage_strength']) ?> · <?= e($medicine['family_member_name'] ?: 'Myself') ?>
                                                 <?php $desktopEye = eyeTargetLabel($medicine['eye_target'] ?? null); if ($desktopEye !== ''): ?> · <span class="text-sky-700 font-medium"><?= e($desktopEye) ?></span><?php endif; ?>
                                             </p>
-                                            <?php $dOpen = computeOpenedStatus($medicine); if ($dOpen !== null): ?>
+                                            <?php if ($dOpen !== null): ?>
                                                 <p class="mt-0.5 text-[11px] font-semibold <?= $dOpen['is_expired'] ? 'text-rose-600' : ($dOpen['is_soon'] ? 'text-amber-700' : 'text-sky-700') ?>"><?= e($dOpen['label']) ?></p>
                                             <?php elseif ($medicine['form_type'] === 'Drops'): ?>
                                                 <form method="post" action="<?= e(appUrl('modules/medicines/view.php')) ?>" class="inline">
@@ -299,7 +306,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 <span class="text-xs font-medium text-slate-700 tabular-nums"><?= e($dur['label']) ?></span>
                                             <?php endif; ?>
                                         </td>
-                                        <td class="py-3.5 px-3 font-semibold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?></td>
+                                        <td class="py-3.5 px-3 font-semibold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?><?php if (isset($daysLeft[(int) $medicine['id']])): ?><span class="block text-[11px] font-normal text-slate-500 whitespace-nowrap"><?= e(stockDaysLabel($daysLeft[(int) $medicine['id']])) ?></span><?php endif; ?></td>
                                         <td class="py-3.5 px-3 text-slate-600 tabular-nums whitespace-nowrap"><?= e($medicine['expiry_date'] ?: '—') ?></td>
                                         <td class="py-3.5 px-3 whitespace-nowrap">
                                             <?php if ($isExpired): ?>
@@ -340,5 +347,5 @@ require_once __DIR__ . '/../../includes/header.php';
         </div>
     </main>
 </div>
-<script src="<?= e(appUrl('assets/js/medicines.js')) ?>"></script>
+<script src="<?= e(assetUrl('assets/js/medicines.js')) ?>"></script>
 <?php require_once __DIR__ . '/../../includes/footer.php'; ?>

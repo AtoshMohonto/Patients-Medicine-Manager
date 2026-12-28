@@ -2,7 +2,7 @@
 Options -Indexes
 
 # Prevent direct browser access to sensitive files
-<FilesMatch "(^\.|composer\.(json|lock)|database_schema\.sql|\.sql$|\.log$|\.md$|\.env$)">
+<FilesMatch "(^\.|composer\.(json|lock)|tailwind\.config\.js$|\.sql$|\.log$|\.md$|\.env$)">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>
@@ -15,8 +15,11 @@ Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
-    # Block direct browser access to config/ and includes/ directories
-    RewriteRule ^(config|includes)(/|$) - [F,L,NC]
+    # Block hidden folders such as .git (but not .well-known, which SSL certificates need)
+    RewriteRule (^|/)\.(?!well-known(/|$)) - [F,L]
+
+    # Block direct browser access to config/, includes/, cron/ and private uploads/
+    RewriteRule ^(config|includes|cron|uploads)(/|$) - [F,L,NC]
 
     # Force HTTPS on live hosting (skip localhost / 127.0.0.1 / ::1 for XAMPP)
     RewriteCond %{HTTPS} !=on
@@ -24,15 +27,43 @@ Options -Indexes
     RewriteCond %{HTTP_HOST} !^localhost(:[0-9]+)?$ [NC]
     RewriteCond %{HTTP_HOST} !^127\.0\.0\.1(:[0-9]+)?$ [NC]
     RewriteCond %{HTTP_HOST} !^\[::1\](:[0-9]+)?$ [NC]
+    # Also skip private Wi-Fi addresses, so a phone can open the XAMPP copy (http://192.168.x.x/...)
+    RewriteCond %{HTTP_HOST} !^(192\.168|10\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]+\.[0-9]+(:[0-9]+)?$
     RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Files for search engines and AI assistants, generated with the right address
+    RewriteRule ^robots\.txt$ seo.php?file=robots [L]
+    RewriteRule ^sitemap\.xml$ seo.php?file=sitemap [L]
+    RewriteRule ^llms\.txt$ seo.php?file=llms [L]
+
+    # Anything that does not exist gets the "Page not found" page
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_URI} !/\.well-known/
+    RewriteRule . 404.php [L]
 </IfModule>
 
-# Security headers
+# Smaller downloads
+<IfModule mod_deflate.c>
+    <IfModule mod_filter.c>
+        AddOutputFilterByType DEFLATE text/html text/css text/plain text/csv application/javascript text/javascript application/json application/manifest+json application/xml image/svg+xml
+    </IfModule>
+</IfModule>
+
 <IfModule mod_headers.c>
+    # Security headers
     Header always set X-Content-Type-Options "nosniff"
     Header always set X-Frame-Options "SAMEORIGIN"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
 
+    # CSS and JS addresses change with every edit (?v=...), so browsers may keep them for a year
+    <FilesMatch "\.(css|js|woff2)$">
+        Header set Cache-Control "public, max-age=31536000, immutable"
+    </FilesMatch>
+    <FilesMatch "\.(png|svg)$">
+        Header set Cache-Control "public, max-age=604800"
+    </FilesMatch>
     # Never serve stale Service Worker or Web App Manifest
     <FilesMatch "^(sw\.js|manifest\.json)$">
         Header set Cache-Control "no-cache, no-store, must-revalidate"
@@ -43,4 +74,5 @@ Options -Indexes
 <IfModule mod_mime.c>
     AddType application/manifest+json .webmanifest .json
     AddType image/svg+xml .svg
+    AddType font/woff2 .woff2
 </IfModule>
