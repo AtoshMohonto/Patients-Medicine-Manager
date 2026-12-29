@@ -73,6 +73,7 @@ require_once __DIR__ . '/../../includes/header.php';
                 <h2 class="text-base font-bold text-slate-900">Account</h2>
                 <a href="<?= e(appUrl('modules/auth/change_password.php')) ?>" class="flex items-center gap-3 min-h-[44px] text-sm font-semibold text-teal-700"><?= icon('lock', 'w-4 h-4') ?> Change password</a>
                 <a href="<?= e(appUrl('modules/data/index.php')) ?>" class="flex items-center gap-3 min-h-[44px] text-sm font-semibold text-teal-700"><?= icon('download', 'w-4 h-4') ?> Import &amp; Export</a>
+                <a href="<?= e(appUrl('modules/settings/reset.php')) ?>" class="flex items-center gap-3 min-h-[44px] text-sm font-semibold text-rose-600"><?= icon('repeat', 'w-4 h-4') ?> Reset data</a>
             </div>
         </div>
     </main>

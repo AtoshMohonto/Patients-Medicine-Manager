@@ -23,6 +23,7 @@ $scheduleItems = dailyScheduleItems($pdo, $userId);
 $stmt = $pdo->prepare('SELECT id, medicine_name, stock_quantity, low_stock_limit, is_shared, deduct_on_take, opened_date, open_shelf_days, eye_target, family_member_id, form_type FROM medicines WHERE user_id = ?');
 $stmt->execute([$userId]);
 $allInvMeds = $stmt->fetchAll();
+$alarmTimes = alarmSettings($pdo, $userId);
 $daysLeft = stockDaysLeft($scheduleItems, $allInvMeds);
 
 // Load today's taken statuses from daily_medications
@@ -80,12 +81,14 @@ $upcomingAppointments = $stmt->fetchAll();
 $periodMeta = [
     'morning' => ['label' => 'Morning', 'icon' => 'sunrise'],
     'afternoon' => ['label' => 'Noon', 'icon' => 'sun'],
+    'late' => ['label' => 'Afternoon', 'icon' => 'sunset'],
     'evening' => ['label' => 'Night', 'icon' => 'moon'],
 ];
 
 $schedule = [
     'morning' => [],
     'afternoon' => [],
+    'late' => [],
     'evening' => [],
 ];
 $antibioticHistory = [];
@@ -143,15 +146,49 @@ foreach ($scheduleItems as $item) {
             'period_label' => dosePeriodLabel((string) $periodKey),
             'dose_label' => (string) $doseVal,
             'taken' => $isTaken,
+            'opens' => doseOpensAt($alarmTimes, (string) $periodKey, $today),
         ];
     }
 }
-
-// Doses with their own clock time come after the others, in order of time
-foreach ($schedule as &$entries) {
-    usort($entries, static fn (array $a, array $b): int => (isset(DAY_PERIODS[$a['period']]) ? '' : $a['period']) <=> (isset(DAY_PERIODS[$b['period']]) ? '' : $b['period']));
+// Few medicines have an afternoon dose, so that button is there only when needed
+if (!$schedule['late']) {
+    unset($periodMeta['late']);
 }
-unset($entries);
+$now = new DateTimeImmutable();
+
+// Within a time of day: before meal, after meal, any time, then doses with their own clock time
+$mealOrder = ['Before Meal' => 0, 'After Meal' => 1, 'Any Time' => 2];
+$doseGroups = [];
+foreach ($schedule as $periodKey => $entries) {
+    $groups = [];
+    foreach ($entries as $entry) {
+        $hasClock = !isset(DAY_PERIODS[$entry['period']]);
+        $timing = isset($mealOrder[$entry['item']['timing']]) ? $entry['item']['timing'] : 'Any Time';
+        $key = $hasClock ? '9' . $entry['period'] : (string) $mealOrder[$timing];
+        $groups[$key]['label'] = $hasClock ? $entry['period_label'] : $timing;
+        $groups[$key]['entries'][] = $entry;
+    }
+    ksort($groups, SORT_STRING);
+    $doseGroups[$periodKey] = $groups;
+}
+
+/** Marks every dose inside the nearest [data-dose-scope]. */
+function renderTakeAllButton(array $entries, bool $main): void
+{
+    if (count($entries) < 2) {
+        return; // a single dose has its own circle
+    }
+    $left = array_filter($entries, static fn (array $entry): bool => !$entry['taken']);
+    $due = array_filter($left, static fn (array $entry): bool => $entry['opens'] <= new DateTimeImmutable());
+    $state = $due ? 'take' : ($left ? 'wait' : 'done');
+    ?>
+    <button type="button" data-take-all="<?= $state ?>" <?= $state === 'done' ? 'disabled' : '' ?>
+            class="take-all <?= $main ? 'take-all-main' : '' ?> shrink-0 inline-flex items-center justify-center gap-1.5 rounded-full px-3.5 min-h-[40px] text-xs font-semibold cursor-pointer">
+        <?= icon('check', 'w-3.5 h-3.5') ?>
+        <span><?= ['take' => 'Mark all taken', 'wait' => 'Not time yet', 'done' => 'All taken'][$state] ?></span>
+    </button>
+    <?php
+}
 
 $progressPct = $totalDosesToday > 0 ? (int) round(($takenDosesToday / $totalDosesToday) * 100) : 0;
 $ringRadius = 30;
@@ -290,7 +327,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php endif; ?>
 
             <!-- Filter Bar: Period Pills + Family Selector -->
-            <section class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <section class="space-y-2.5">
                 <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" role="tablist" aria-label="Time of day">
                     <button type="button" data-period-tab="all" class="period-tab shrink-0 inline-flex items-center gap-1.5 rounded-full bg-slate-900 text-white px-4 py-2 text-xs font-semibold min-h-[40px] transition cursor-pointer">
                         <span>All</span>
@@ -306,16 +343,16 @@ require_once __DIR__ . '/../../includes/header.php';
                 </div>
 
                 <?php if (!empty($familyMembers)): ?>
-                    <form method="get" action="<?= e(appUrl('modules/dashboard/index.php')) ?>" class="shrink-0">
-                        <label for="member-filter" class="sr-only">Filter by family member</label>
-                        <select id="member-filter" name="member" onchange="this.form.submit()" class="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 min-h-[40px] focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600">
-                            <option value="all" <?= $filterMember === 'all' ? 'selected' : '' ?>>Everyone</option>
-                            <option value="self" <?= $filterMember === 'self' ? 'selected' : '' ?>>Myself</option>
-                            <?php foreach ($familyMembers as $m): ?>
-                                <option value="<?= (int) $m['id'] ?>" <?= (string) $m['id'] === $filterMember ? 'selected' : '' ?>><?= e($m['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </form>
+                    <nav class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" aria-label="Filter by family member">
+                        <?php foreach (['all' => 'Everyone', 'self' => 'Myself'] + array_column($familyMembers, 'name', 'id') as $memberKey => $memberName):
+                            $isChosen = (string) $memberKey === $filterMember; ?>
+                            <a href="<?= e(appUrl('modules/dashboard/index.php?member=' . $memberKey)) ?>" data-member-tab <?= $isChosen ? 'aria-current="true"' : '' ?>
+                               class="person-chip shrink-0 inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold min-h-[40px]">
+                                <?= icon($memberKey === 'all' ? 'users' : 'user', 'w-3.5 h-3.5') ?>
+                                <span><?= e($memberName) ?></span>
+                            </a>
+                        <?php endforeach; ?>
+                    </nav>
                 <?php endif; ?>
             </section>
 
@@ -342,15 +379,18 @@ require_once __DIR__ . '/../../includes/header.php';
                 <div class="space-y-4">
                     <?php foreach ($periodMeta as $periodKey => $meta): ?>
                         <?php if (empty($schedule[$periodKey])) continue; ?>
-                        <section class="dose-group app-card rounded-3xl p-4 sm:p-5" data-period-section="<?= e($periodKey) ?>">
-                            <div class="flex items-center justify-between mb-3 px-1">
+                        <section class="dose-group app-card rounded-3xl p-4 sm:p-5" data-period-section="<?= e($periodKey) ?>" data-dose-scope>
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
                                 <div class="flex items-center gap-2">
                                     <span class="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
                                         <?= icon($meta['icon'], 'w-4 h-4') ?>
                                     </span>
-                                    <h2 class="text-sm font-bold text-slate-900"><?= e($meta['label']) ?></h2>
+                                    <div>
+                                        <h2 class="text-sm font-bold text-slate-900"><?= e($meta['label']) ?></h2>
+                                        <p class="text-xs font-medium text-slate-500 tabular-nums"><?= count($schedule[$periodKey]) ?> item<?= count($schedule[$periodKey]) === 1 ? '' : 's' ?></p>
+                                    </div>
                                 </div>
-                                <span class="text-xs font-medium text-slate-500 tabular-nums"><?= count($schedule[$periodKey]) ?> item<?= count($schedule[$periodKey]) === 1 ? '' : 's' ?></span>
+                                <?php renderTakeAllButton($schedule[$periodKey], true); ?>
                             </div>
 
                             <div class="space-y-2.5">
@@ -366,10 +406,19 @@ require_once __DIR__ . '/../../includes/header.php';
                                     </div>
                                 <?php endif; ?>
 
-                                <?php foreach ($schedule[$periodKey] as $entry):
+                                <?php foreach ($doseGroups[$periodKey] as $group): ?>
+                                <div class="space-y-2.5" role="group" aria-label="<?= e($group['label']) ?>" data-dose-scope>
+                                <?php if (count($doseGroups[$periodKey]) > 1): ?>
+                                    <div class="flex flex-wrap items-center justify-between gap-2 px-1 pt-1.5 min-h-[40px]">
+                                        <h3 class="text-xs font-semibold text-slate-600 tabular-nums"><?= e($group['label']) ?></h3>
+                                        <?php renderTakeAllButton($group['entries'], false); ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php foreach ($group['entries'] as $entry):
                                     $item = $entry['item'];
                                     $inv = $entry['inv'] ?? null;
                                     $isTaken = $entry['taken'];
+                                    $isWaiting = !$isTaken && $entry['opens'] > $now;
                                     $durInfo = $item['duration_info'];
                                     $eyeSide = eyeTargetLabel($item['eye_target'] ?? ($inv['eye_target'] ?? null));
                                     $openStatus = $inv ? computeOpenedStatus($inv) : null;
@@ -386,13 +435,17 @@ require_once __DIR__ . '/../../includes/header.php';
                                         'duration_label' => $durInfo['is_lifetime'] ? 'Lifetime / Ongoing' : ($durInfo['label'] . ' (' . $durInfo['course_text'] . ')'),
                                         'is_antibiotic' => !empty($item['is_antibiotic']),
                                         'notes' => trim(((string) ($item['notes'] ?? '')) . ($eyeSide ? "\nEye: {$eyeSide}" : '') . (($item['form_type'] ?? '') === 'Drops' ? "\nWait 5 minutes between different eye drops." : '')),
+                                        'times' => appUrl('modules/medicines/times.php?' . ($item['id'] ? 'item=' . (int) $item['id'] : 'medicine=' . (int) $item['inventory_medicine_id'])),
+                                        'pattern' => dosePatternLabel($item),
+                                        'profile' => $inv ? appUrl('modules/medicines/profile.php?id=' . (int) $inv['id']) : '',
                                         'attachment' => attachmentUrl((int) $item['prescription_id'], $item['file_path']),
                                     ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
                                     ?>
                                     <article class="dose-card flex items-center gap-3.5 rounded-2xl border p-3.5 sm:p-4 transition <?= $isTaken ? 'border-emerald-200/80 bg-emerald-50/50' : 'border-slate-200/90 bg-slate-50/40' ?>"
+                                             data-opens="<?= $entry['opens']->getTimestamp() ?>" data-opens-label="<?= e($entry['opens']->format('g:i A')) ?>"
                                              data-taken="<?= $isTaken ? '1' : '0' ?>">
                                         <button type="button"
-                                                class="dose-check-btn <?= $isTaken ? 'is-taken' : '' ?>"
+                                                class="dose-check-btn <?= $isTaken ? 'is-taken' : ($isWaiting ? 'is-waiting' : '') ?>"
                                                 aria-label="Mark <?= e($item['medicine_name']) ?> as <?= $isTaken ? 'pending' : 'taken' ?>"
                                                 aria-pressed="<?= $isTaken ? 'true' : 'false' ?>"
                                                 data-med-name="<?= e($item['medicine_name']) ?>"
@@ -401,6 +454,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 data-family-id="<?= (int) ($item['family_member_id'] ?? 0) ?>"
                                                 data-inv-id="<?= (int) ($inv['id'] ?? ($item['inventory_medicine_id'] ?? 0)) ?>">
                                             <?= icon('check', 'w-5 h-5') ?>
+                                            <?= icon('clock', 'wait-icon w-5 h-5') ?>
                                         </button>
 
                                         <button type="button"
@@ -451,10 +505,12 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 </span>
                                             <?php endif; ?>
                                             <span class="dose-status-label text-[11px] font-semibold <?= $isTaken ? 'text-emerald-700' : 'text-slate-400' ?>">
-                                                <?= $isTaken ? 'Taken' : 'Tap to log' ?>
+                                                <?= $isTaken ? 'Taken' : ($isWaiting ? 'From ' . $entry['opens']->format('g:i A') : 'Tap to log') ?>
                                             </span>
                                         </div>
                                     </article>
+                                <?php endforeach; ?>
+                                </div>
                                 <?php endforeach; ?>
                             </div>
                         </section>
@@ -568,6 +624,13 @@ require_once __DIR__ . '/../../includes/header.php';
                 <dd id="rx-detail-left" class="mt-0.5 font-semibold text-slate-900 tabular-nums"></dd>
             </div>
             <div class="col-span-2 rounded-2xl bg-slate-50 p-3">
+                <dt class="text-[11px] font-medium text-slate-500">Dose times</dt>
+                <dd class="mt-0.5 flex flex-wrap items-center justify-between gap-2">
+                    <span id="rx-detail-pattern" class="font-semibold text-slate-900 tabular-nums"></span>
+                    <a id="rx-detail-times" href="#" class="btn-secondary"><?= icon('clock', 'w-4 h-4') ?> <span>Change times</span></a>
+                </dd>
+            </div>
+            <div class="col-span-2 rounded-2xl bg-slate-50 p-3">
                 <dt class="text-[11px] font-medium text-slate-500">Prescribing Doctor</dt>
                 <dd id="rx-detail-doctor" class="mt-0.5 font-semibold text-slate-900"></dd>
             </div>
@@ -579,6 +642,10 @@ require_once __DIR__ . '/../../includes/header.php';
         </div>
 
         <div class="mt-5 flex flex-col sm:flex-row gap-2.5">
+            <a id="rx-detail-profile" href="#" class="hidden btn-secondary flex-1">
+                <?= icon('pill', 'w-4 h-4') ?>
+                <span>Medicine profile</span>
+            </a>
             <a id="rx-detail-attachment" href="#" target="_blank" rel="noopener" class="hidden btn-secondary flex-1">
                 <?= icon('paperclip', 'w-4 h-4') ?>
                 <span>View Attachment</span>
@@ -622,8 +689,17 @@ require_once __DIR__ . '/../../includes/header.php';
         var show = target === 'all' || sec.getAttribute('data-period-section') === target;
         sec.style.display = show ? '' : 'none';
       });
+      // Choosing a person keeps the time of day
+      document.querySelectorAll('[data-member-tab]').forEach(function (link) {
+        var url = new URL(link.href);
+        url.searchParams.set('period', target);
+        link.href = url.href;
+      });
     });
+    if (tab.getAttribute('data-period-tab') === new URLSearchParams(location.search).get('period')) tab.click();
   });
+  var chosenMember = document.querySelector('[data-member-tab][aria-current]');
+  if (chosenMember) chosenMember.parentNode.scrollLeft = chosenMember.offsetLeft - chosenMember.parentNode.offsetLeft - 40;
 
   // ── Update Watch-Style Ring Progress ───────────────────────────────────────
   function refreshProgressRing() {
@@ -650,33 +726,43 @@ require_once __DIR__ . '/../../includes/header.php';
     }
   }
 
-  // ── One-Tap Dose Toggle ────────────────────────────────────────────────────
-  document.addEventListener('click', function (e) {
-    var btn = e.target.closest('.dose-check-btn');
-    if (!btn || btn.disabled) return;
+  // ── Marking doses, one or many at once ─────────────────────────────────────
+  function isTaken(card) { return card.getAttribute('data-taken') === '1'; }
 
-    var card = btn.closest('.dose-card');
-    var currentlyTaken = card.getAttribute('data-taken') === '1';
-    var nextStatus = currentlyTaken ? 'pending' : 'taken';
+  // A dose can be marked only when its time has come. The server's clock counts, not the phone's.
+  var CLOCK_SKEW = <?= time() ?> * 1000 - Date.now();
+  function isWaiting(card) {
+    return !isTaken(card) && Date.now() + CLOCK_SKEW < Number(card.getAttribute('data-opens')) * 1000;
+  }
+  function sayNotYet(card) {
+    window.mmToast('Not time for this dose yet. You can mark it from ' + card.getAttribute('data-opens-label') + '.', 'error');
+  }
 
-    btn.disabled = true;
-    applyCardState(card, btn, nextStatus === 'taken');
-    refreshProgressRing();
+  function setDoses(cards, taken, later) {
+    var buttons = cards.map(function (card) { return card.querySelector('.dose-check-btn'); });
+    function paint(state) {
+      cards.forEach(function (card, i) { applyCardState(card, buttons[i], state); });
+      refreshProgressRing();
+      refreshTakeAll();
+    }
+    buttons.forEach(function (b) { b.disabled = true; });
+    paint(taken);
 
-    fetch(TOGGLE_URL, {
+    return fetch(TOGGLE_URL, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': CSRF_TOKEN
-      },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF_TOKEN },
       body: JSON.stringify({
         csrf_token: CSRF_TOKEN,
-        medication_name: btn.getAttribute('data-med-name'),
-        dose_label: btn.getAttribute('data-dose-label') || '1',
-        dose_period: btn.getAttribute('data-dose-period'),
-        family_member_id: parseInt(btn.getAttribute('data-family-id') || '0', 10) || null,
-        inventory_medicine_id: parseInt(btn.getAttribute('data-inv-id') || '0', 10) || null,
-        status: nextStatus
+        status: taken ? 'taken' : 'pending',
+        doses: buttons.map(function (b) {
+          return {
+            medication_name: b.getAttribute('data-med-name'),
+            dose_label: b.getAttribute('data-dose-label') || '1',
+            dose_period: b.getAttribute('data-dose-period'),
+            family_member_id: parseInt(b.getAttribute('data-family-id') || '0', 10) || null,
+            inventory_medicine_id: parseInt(b.getAttribute('data-inv-id') || '0', 10) || null
+          };
+        })
       })
     })
     .then(function (res) { return res.json().then(function (d) { return { ok: res.ok, data: d }; }); })
@@ -685,33 +771,101 @@ require_once __DIR__ . '/../../includes/header.php';
         throw new Error(result.data.error || 'Could not update dose.');
       }
       // Update ALL matching stock badges on the page (so Father & Mother see the SAME updated shared stock live!)
-      if (result.data.stock_changed && result.data.inventory_id != null && result.data.new_stock != null) {
-        document.querySelectorAll('[data-stock-inv="' + result.data.inventory_id + '"]').forEach(function (el) {
-          el.textContent = 'Stock ' + result.data.new_stock;
-          var low = result.data.new_stock < parseInt(el.getAttribute('data-low-limit'), 10);
+      result.data.results.forEach(function (r) {
+        if (!r.stock_changed || r.inventory_id == null || r.new_stock == null) return;
+        document.querySelectorAll('[data-stock-inv="' + r.inventory_id + '"]').forEach(function (el) {
+          el.textContent = 'Stock ' + r.new_stock;
+          var low = r.new_stock < parseInt(el.getAttribute('data-low-limit'), 10);
           el.classList.toggle('text-amber-700', low);
           el.classList.toggle('text-slate-600', !low);
         });
-        var sharedTag = result.data.is_shared ? ' (Shared)' : '';
-        var verb = nextStatus === 'taken' ? 'Taken' : 'Restored';
-        window.mmToast(verb + ' · Stock now ' + result.data.new_stock + ' — ' + result.data.stock_med_name + sharedTag, nextStatus === 'taken' ? 'success' : '');
-      } else {
-        window.mmToast(nextStatus === 'taken' ? 'Dose marked as taken' : 'Dose marked as pending', nextStatus === 'taken' ? 'success' : '');
+      });
+      var first = result.data.results[0];
+      var message = taken ? 'Dose marked as taken' : 'Dose marked as pending';
+      if (later) {
+        message = cards.length + ' marked as taken · ' + later + ' not due yet';
+      } else if (cards.length > 1) {
+        message = cards.length + ' doses marked as ' + (taken ? 'taken' : 'pending');
+      } else if (first.stock_changed && first.new_stock != null) {
+        message = (taken ? 'Taken' : 'Restored') + ' · Stock now ' + first.new_stock + ' — ' + first.stock_med_name + (first.is_shared ? ' (Shared)' : '');
       }
+      window.mmToast(message, taken ? 'success' : '');
+      return true;
     })
     .catch(function (err) {
-      // Revert UI cleanly on failure
-      applyCardState(card, btn, currentlyTaken);
-      refreshProgressRing();
+      // Nothing was saved: show the old state again
+      paint(!taken);
       window.mmToast(err.message || 'Connection error. Please try again.', 'error');
+      return false;
     })
     .finally(function () {
-      btn.disabled = false;
+      buttons.forEach(function (b) { b.disabled = false; });
+      refreshTakeAll();
+    });
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('.dose-check-btn');
+    if (!btn || btn.disabled) return;
+    var card = btn.closest('.dose-card');
+    if (isWaiting(card)) sayNotYet(card);
+    else setDoses([card], !isTaken(card));
+  });
+
+  // "Mark all taken" for a time of day or a group in it. Undo takes back only what that tap marked.
+  var takeAllButtons = Array.prototype.slice.call(document.querySelectorAll('[data-take-all]'));
+
+  function scopeCards(btn) {
+    return Array.prototype.slice.call(btn.closest('[data-dose-scope]').querySelectorAll('.dose-card'));
+  }
+
+  function refreshTakeAll() {
+    takeAllButtons.forEach(function (btn) {
+      if (btn.mmMarked && !btn.mmMarked.every(isTaken)) btn.mmMarked = null;
+      var left = scopeCards(btn).filter(function (card) { return !isTaken(card); });
+      var state = !left.every(isWaiting) ? 'take' : (btn.mmMarked ? 'undo' : (left.length ? 'wait' : 'done'));
+      var busy = scopeCards(btn).some(function (card) { return card.querySelector('.dose-check-btn').disabled; });
+      btn.disabled = busy || state === 'done';
+      if (btn.getAttribute('data-take-all') === state) return;
+      btn.setAttribute('data-take-all', state);
+      btn.querySelector('span').textContent = { take: 'Mark all taken', undo: 'Undo', wait: 'Not time yet', done: 'All taken' }[state];
+    });
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-take-all]');
+    if (!btn || btn.disabled) return;
+    if (btn.getAttribute('data-take-all') === 'undo') {
+      setDoses(btn.mmMarked, false);
+      return;
+    }
+    var left = scopeCards(btn).filter(function (card) { return !isTaken(card); });
+    var cards = left.filter(function (card) { return !isWaiting(card); });
+    if (!cards.length) {
+      left.sort(function (a, b) { return a.getAttribute('data-opens') - b.getAttribute('data-opens'); });
+      sayNotYet(left[0]);
+      return;
+    }
+    btn.mmMarked = cards;
+    setDoses(cards, true, left.length - cards.length).then(function (saved) {
+      if (!saved) btn.mmMarked = null;
+      refreshTakeAll();
     });
   });
 
+  // Doses open by themselves while the page stays on the screen
+  setInterval(function () {
+    document.querySelectorAll('.is-waiting').forEach(function (btn) {
+      var card = btn.closest('.dose-card');
+      if (!isWaiting(card)) applyCardState(card, btn, false);
+    });
+    refreshTakeAll();
+  }, 20000);
+
   function applyCardState(card, btn, taken) {
     card.setAttribute('data-taken', taken ? '1' : '0');
+    var waiting = isWaiting(card);
+    btn.classList.toggle('is-waiting', waiting);
     btn.classList.toggle('is-taken', taken);
     btn.setAttribute('aria-pressed', taken ? 'true' : 'false');
 
@@ -728,7 +882,7 @@ require_once __DIR__ . '/../../includes/header.php';
     }
     var statusLabel = card.querySelector('.dose-status-label');
     if (statusLabel) {
-      statusLabel.textContent = taken ? 'Taken' : 'Tap to log';
+      statusLabel.textContent = taken ? 'Taken' : (waiting ? 'From ' + card.getAttribute('data-opens-label') : 'Tap to log');
       statusLabel.classList.toggle('text-emerald-700', taken);
       statusLabel.classList.toggle('text-slate-400', !taken);
     }
@@ -747,6 +901,8 @@ require_once __DIR__ . '/../../includes/header.php';
       document.getElementById('rx-detail-patient').textContent = d.patient;
       document.getElementById('rx-detail-left').textContent = d.duration_label || 'Ongoing';
       document.getElementById('rx-detail-doctor').textContent = d.doctor;
+      document.getElementById('rx-detail-pattern').textContent = d.pattern;
+      document.getElementById('rx-detail-times').href = d.times;
 
       var notesWrap = document.getElementById('rx-detail-notes-wrap');
       if (d.notes && d.notes.trim() !== '') {
@@ -755,6 +911,10 @@ require_once __DIR__ . '/../../includes/header.php';
       } else {
         notesWrap.classList.add('hidden');
       }
+
+      var profileLink = document.getElementById('rx-detail-profile');
+      profileLink.classList.toggle('hidden', !d.profile);
+      if (d.profile) profileLink.href = d.profile;
 
       var attachLink = document.getElementById('rx-detail-attachment');
       if (d.attachment && d.attachment.trim() !== '') {

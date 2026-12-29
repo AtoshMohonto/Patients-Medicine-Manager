@@ -21,8 +21,8 @@ if ($type === 'backup') {
 
 if ($type === 'sample') {
     sendCsv('medicine_import_sample.csv', medicineCsvColumns(), [
-        ['Napa', 'Tablet', '500mg', '1-0-1 (Morning & Night)', '30', '10', '2028-12-31', '', 'lifetime', '', '', '0', '1', '', '', '', 'Example row, delete before importing'],
-        ['Zimax', 'Tablet', '500mg', '1-0-0 (Once daily - Morning)', '6', '2', '2028-06-30', $today, 'days', '6', 'Father', '0', '1', '', '', '', 'Example row, delete before importing'],
+        ['Napa', 'Tablet', '500mg', '1-0-1 (Morning & Night)', '30', '10', '10', '1.20', '2028-12-31', '', 'lifetime', '', '', '0', '1', '', '', '', 'Example row, delete before importing'],
+        ['Zimax', 'Tablet', '500mg', '1-0-0 (Once daily - Morning)', '6', '2', '6', '', '2028-06-30', $today, 'days', '6', 'Father', '0', '1', '', '', '', 'Example row, delete before importing'],
     ]);
 }
 

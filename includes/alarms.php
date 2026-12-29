@@ -19,10 +19,10 @@ function customDoseTimes(PDO $pdo, int $userId): array
     $stmt = $pdo->prepare('SELECT DISTINCT dose_times FROM prescription_items WHERE user_id = ? AND dose_times IS NOT NULL');
     $stmt->execute([$userId]);
     $times = parseDoseTimes(implode(',', $stmt->fetchAll(PDO::FETCH_COLUMN)), 100);
-    $stmt = $pdo->prepare("SELECT DISTINCT intake_frequency FROM medicines WHERE user_id = ? AND (intake_frequency LIKE '%:%' OR intake_frequency LIKE '%every%')");
+    $stmt = $pdo->prepare('SELECT DISTINCT intake_frequency FROM medicines WHERE user_id = ?');
     $stmt->execute([$userId]);
     foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $frequency) {
-        $times = array_merge($times, parseFrequencyTimes((string) $frequency) ?? []);
+        $times = array_merge($times, parseDoseTimes((string) (frequencyDoses((string) $frequency)['dose_times'] ?? '')));
     }
     return array_values(array_unique($times));
 }
@@ -32,6 +32,57 @@ function alarmSettings(PDO $pdo, int $userId): array
     $stmt = $pdo->prepare('SELECT enabled, morning_time, noon_time, night_time FROM alarm_settings WHERE user_id = ?');
     $stmt->execute([$userId]);
     return $stmt->fetch() ?: ['enabled' => 0, 'morning_time' => '08:00:00', 'noon_time' => '14:00:00', 'night_time' => '21:00:00'];
+}
+
+/** The clock time of a dose, 'HH:MM': its own, or the alarm time for morning, noon and night. */
+function doseClock(array $settings, string $period): string
+{
+    return isset(ALARM_TIME_COLUMNS[$period]) ? substr((string) $settings[ALARM_TIME_COLUMNS[$period]], 0, 5) : $period;
+}
+
+/**
+ * From when a dose of that day can be marked as taken: 1 hour before its clock time, or 2 hours
+ * before noon and night. Morning is open from 4:00, because people get up at different times.
+ */
+function doseOpensAt(array $settings, string $period, DateTimeImmutable $day): DateTimeImmutable
+{
+    $midnight = $day->setTime(0, 0);
+    $opens = $day->modify($day->format('Y-m-d') . ' ' . doseClock($settings, $period))
+        ->modify(isset(ALARM_TIME_COLUMNS[$period]) ? '-2 hours' : '-1 hour');
+    if ($period === 'morning') {
+        $opens = min($opens, $day->setTime(4, 0));
+    }
+    return max($opens, $midnight);
+}
+
+/**
+ * After the times of a medicine were changed: a dose already taken today counts for the nearest new
+ * time, so nobody is asked to take it a second time. $doses: the new doses, as itemDoses() gives them.
+ */
+function carryTodaysTicks(PDO $pdo, int $userId, ?int $memberId, string $name, array $doses): void
+{
+    $settings = alarmSettings($pdo, $userId);
+    $key = [$userId, $memberId, $name, date('Y-m-d')];
+    $where = 'user_id = ? AND family_member_id <=> ? AND medication_name = ? AND medication_date = ?';
+    $stmt = $pdo->prepare("SELECT id, dose_period FROM daily_medications WHERE {$where} AND status = 'taken' ORDER BY id");
+    $stmt->execute($key);
+    $taken = array_column($stmt->fetchAll(), 'dose_period', 'id');
+    $minutes = static function (string $period) use ($settings): int {
+        [$hour, $minute] = explode(':', doseClock($settings, $period));
+        return (int) $hour * 60 + (int) $minute;
+    };
+    $free = array_diff(array_map('strval', array_keys($doses)), $taken);
+    $old = array_filter($taken, static fn (string $period): bool => !isset($doses[$period]));
+    uasort($old, static fn (string $a, string $b): int => $minutes($a) <=> $minutes($b));
+    foreach ($old as $id => $period) {
+        if (!$free) {
+            break;
+        }
+        usort($free, static fn (string $a, string $b): int => abs($minutes($a) - $minutes($period)) <=> abs($minutes($b) - $minutes($period)));
+        $new = array_shift($free);
+        $pdo->prepare("DELETE FROM daily_medications WHERE {$where} AND dose_period = ? AND status = 'pending'")->execute([...$key, $new]);
+        $pdo->prepare('UPDATE daily_medications SET dose_period = ? WHERE id = ?')->execute([$new, $id]);
+    }
 }
 
 /** Doses scheduled today for one period that are not marked as taken (same rules as the Today page). */

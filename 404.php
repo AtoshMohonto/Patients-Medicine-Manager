@@ -9,7 +9,7 @@ require_once __DIR__ . '/includes/header.php';
     <div>
         <h1 class="text-2xl font-bold tracking-tight text-slate-900">Page not found</h1>
         <p class="mt-2 text-sm text-slate-600">The address may be mistyped, or the page has moved.</p>
-        <a href="<?= e(appUrl('')) ?>" class="btn-primary mt-6">Go to <?= e(APP_SHORT_NAME) ?></a>
+        <a href="<?= e(appUrl('')) ?>" class="btn-primary mt-6">Go to <?= e(appShortName()) ?></a>
     </div>
 </main>
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

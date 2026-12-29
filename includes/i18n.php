@@ -76,8 +76,30 @@ function translateUncached(string $text, string $language): string
     if (!preg_match('/^(\s*)(.*?)(\s*)$/su', $text, $m)) {
         return $text;
     }
-    ['text' => $dictionary, 'patterns' => $patterns] = languageData($language);
     $clean = preg_replace('/\s+/u', ' ', $m[2]) ?? $m[2];
+    [$short, $full, $shown] = [appShortName(), appName(), appShortName($language)];
+    if ($clean === $short || $clean === $full) {
+        return $m[1] . ($clean === $short ? $shown : appName($language)) . $m[3];
+    }
+    // The dictionary was written with the standard name, so look the text up under that name
+    $plain = $clean;
+    if ($short !== 'MediManager' || $full !== 'Patient Medicine Manager') {
+        $names = [$full => 'Patient Medicine Manager', $short => 'MediManager'];
+        $words = array_map(static fn (string $n): string => preg_quote($n, '~'), array_map('strval', array_keys($names)));
+        usort($words, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+        $plain = preg_replace_callback('~(?<![\p{L}\p{N}])(?:' . implode('|', $words) . ')(?![\p{L}\p{N}])~u', static fn (array $n): string => $names[$n[0]], $clean) ?? $clean;
+    }
+    $result = translateLookup($plain, $language) ?? ($plain !== $clean ? translateLookup($clean, $language) : null);
+    if ($result !== null && $shown !== 'MediManager') {
+        $result = str_replace('MediManager', $shown, $result);
+    }
+    return $result === null ? $text : $m[1] . $result . $m[3];
+}
+
+/** The dictionary's text for a clean piece of English, or null. */
+function translateLookup(string $clean, string $language): ?string
+{
+    ['text' => $dictionary, 'patterns' => $patterns] = languageData($language);
     $result = $dictionary[$clean] ?? null;
     if ($result === null) {
         foreach ($patterns as [$pattern, $template]) {
@@ -99,7 +121,7 @@ function translateUncached(string $text, string $language): string
             }
         }
     }
-    return $result === null ? $text : $m[1] . $result . $m[3];
+    return $result;
 }
 
 function translateTree(mixed $value): mixed

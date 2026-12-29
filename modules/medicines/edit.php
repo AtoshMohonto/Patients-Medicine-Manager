@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
 require_once __DIR__ . '/medicine_db.php';
+require_once __DIR__ . '/../../includes/alarms.php';
 
 requireAuth();
 
@@ -36,6 +37,8 @@ $formData = [
     'intake_frequency' => (string) $medicine['intake_frequency'],
     'stock_quantity' => (string) $medicine['stock_quantity'],
     'low_stock_limit' => (string) ($medicine['low_stock_limit'] ?? ''),
+    'pack_size' => (string) ($medicine['pack_size'] ?? ''),
+    'unit_price' => (string) ($medicine['unit_price'] ?? ''),
     'expiry_date' => (string) ($medicine['expiry_date'] ?? ''),
     'start_date' => (string) ($medicine['start_date'] ?? date('Y-m-d')),
     'duration_value' => (string) ($medicine['duration_value'] ?? ''),
@@ -60,6 +63,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $formData['intake_frequency'] = trim((string) ($_POST['intake_frequency'] ?? ''));
         $formData['stock_quantity'] = (string) ((int) ($_POST['stock_quantity'] ?? 0));
         $formData['low_stock_limit'] = trim((string) ($_POST['low_stock_limit'] ?? ''));
+        $formData['pack_size'] = trim((string) ($_POST['pack_size'] ?? ''));
+        $formData['unit_price'] = trim((string) ($_POST['unit_price'] ?? ''));
         $formData['expiry_date'] = trim((string) ($_POST['expiry_date'] ?? ''));
         $formData['start_date'] = trim((string) ($_POST['start_date'] ?? ''));
         $formData['duration_unit'] = trim((string) ($_POST['duration_unit'] ?? 'lifetime'));
@@ -136,6 +141,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'intake_frequency' => $formData['intake_frequency'],
                     'stock_quantity' => $stockQuantity,
                     'low_stock_limit' => $formData['low_stock_limit'] === '' ? null : max(0, min(100000, (int) $formData['low_stock_limit'])),
+                    'pack_size' => parsePackSize($formData['pack_size']),
+                    'unit_price' => parsePrice($formData['unit_price']),
                     'expiry_date' => $expiryDate !== '' ? $expiryDate : null,
                     'start_date' => $startDate,
                     'duration_value' => $durationValue,
@@ -150,8 +157,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'prescription_id' => $prescriptionId,
                     'special_instructions' => $formData['special_instructions'],
                 ]);
+                if ($formData['intake_frequency'] !== $medicine['intake_frequency'] && ($doses = frequencyDoses($formData['intake_frequency']))) {
+                    carryTodaysTicks($pdo, $userId, $familyMemberId, inventoryDoseName($formData), itemDoses($doses));
+                }
                 setFlash('success', 'Medicine updated.');
-                header('Location: ' . appUrl('modules/medicines/view.php'));
+                header('Location: ' . appUrl('modules/medicines/profile.php?id=' . $medicineId));
                 exit;
             } catch (PDOException $exception) {
                 $error = userSafeError($exception, 'Could not update medicine. Please try again.');
@@ -216,10 +226,11 @@ require_once __DIR__ . '/../../includes/header.php';
                         <label for="med-freq" class="mb-1.5 block text-sm font-medium text-slate-700">Intake frequency <span class="text-xs font-normal text-slate-400">(select or type)</span></label>
                         <input id="med-freq" type="text" list="frequency-presets" name="intake_frequency" maxlength="100" class="app-input" value="<?= e($formData['intake_frequency']) ?>" required>
                         <div class="mt-2 flex flex-wrap gap-1.5">
-                            <?php foreach (['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'As needed (PRN)', 'Once a month'] as $chip): ?>
+                            <?php foreach (['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 6 hours', 'Every 8 hours', 'As needed (PRN)', 'Once a month'] as $chip): ?>
                                 <button type="button" data-freq-val="<?= e($chip) ?>" onclick="document.getElementById('med-freq').value=this.getAttribute('data-freq-val')" class="freq-chip rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-teal-300 hover:bg-teal-50 hover:text-teal-800 cursor-pointer"><?= e($chip) ?></button>
                             <?php endforeach; ?>
                         </div>
+                        <p class="mt-1.5 text-[11px] text-slate-500">&quot;Every 6 hours&quot; means 6 AM, 12 noon, 6 PM and 10 PM. If the doctor wants doses at night too, choose &quot;Every 6 hours, day and night&quot;.</p>
                         <p class="mt-1.5 text-[11px] text-slate-500">Morning-noon-night such as 1-0-1, &quot;Every 8 hours&quot;, or times such as 06:00, 14:00 put it on Today and in the alarms. For anything else, use a prescription or a reminder.</p>
                     </div>
 
@@ -245,6 +256,14 @@ require_once __DIR__ . '/../../includes/header.php';
                     <div>
                         <label for="med-stock" class="mb-1.5 block text-sm font-medium text-slate-700">Stock quantity</label>
                         <input id="med-stock" type="number" name="stock_quantity" min="0" inputmode="numeric" class="app-input tabular-nums" value="<?= e($formData['stock_quantity']) ?>">
+                    </div>
+                    <div>
+                        <label for="med-pack" class="mb-1.5 block text-sm font-medium text-slate-700">Pieces in one strip</label>
+                        <input id="med-pack" type="number" name="pack_size" min="1" inputmode="numeric" class="app-input tabular-nums" value="<?= e($formData['pack_size']) ?>" placeholder="Optional">
+                    </div>
+                    <div>
+                        <label for="med-price" class="mb-1.5 block text-sm font-medium text-slate-700">Price of one piece</label>
+                        <input id="med-price" type="number" name="unit_price" min="0" step="0.01" inputmode="decimal" class="app-input tabular-nums" value="<?= e($formData['unit_price']) ?>" placeholder="Optional">
                     </div>
                     <div>
                         <label for="med-low" class="mb-1.5 block text-sm font-medium text-slate-700">Low stock alert below</label>

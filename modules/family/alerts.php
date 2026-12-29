@@ -159,7 +159,7 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <?php if ($pending):
                     $inviteUrl = siteUrl('modules/family/alerts.php?code=' . $pending['invite_code']);
-                    $inviteText = translateText('Please accept this so MediManager can tell you if I miss a medicine:'); ?>
+                    $inviteText = translateText('Please accept this so ' . appShortName() . ' can tell you if I miss a medicine:'); ?>
                     <div class="rounded-2xl border border-teal-200 bg-teal-50 p-3.5 space-y-3">
                         <p class="text-sm text-teal-900">Send this link to one family member. It works once, for <?= INVITE_DAYS ?> days.</p>
                         <input type="text" readonly value="<?= e($inviteUrl) ?>" aria-label="Invitation link" class="app-input text-xs" onfocus="this.select()">

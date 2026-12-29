@@ -2,7 +2,7 @@
 require_once __DIR__ . '/includes/auth.php';
 
 $pageTitle = 'Terms of Use';
-$pageDescription = 'The rules for using ' . APP_SHORT_NAME . ', including what it cannot do: it does not replace a doctor or pharmacist.';
+$pageDescription = 'The rules for using ' . appShortName() . ', including what it cannot do: it does not replace a doctor or pharmacist.';
 $pagePath = 'terms.php';
 require_once __DIR__ . '/includes/header.php';
 ?>
@@ -12,7 +12,7 @@ require_once __DIR__ . '/includes/header.php';
         <p>Last updated: <?= e(LEGAL_UPDATED) ?></p>
 
         <h2>Not medical advice</h2>
-        <p><?= e(APP_NAME) ?> is a personal record and reminder tool. It is not a medical device, does not check doses or drug interactions, and does not replace a doctor or pharmacist. Always follow your prescription. In an emergency, call your local emergency number.</p>
+        <p><?= e(appName()) ?> is a personal record and reminder tool. It is not a medical device, does not check doses or drug interactions, and does not replace a doctor or pharmacist. Always follow your prescription. In an emergency, call your local emergency number.</p>
 
         <h2>Alarms can fail</h2>
         <p>An alarm may come late or not at all: the phone may be off, silent, saving battery or offline, or the service may be interrupted. Do not rely on the app alone for a medicine that is dangerous to miss.</p>

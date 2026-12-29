@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * Serves /robots.txt, /sitemap.xml and /llms.txt (see the rewrite rules in .htaccess).
+ * Serves /robots.txt, /sitemap.xml and /llms.txt (see the rewrite rules in .htaccess) and the app manifest.
  * They are generated so that they always carry the address the site really runs on.
  */
 require_once __DIR__ . '/includes/auth.php';
@@ -22,6 +22,17 @@ if ($file === 'sitemap') {
         }
     }
     echo "</urlset>\n";
+    exit;
+}
+
+if ($file === 'manifest') {
+    // manifest.json with the name the admin chose
+    $manifest = json_decode((string) file_get_contents(__DIR__ . '/manifest.json'), true);
+    $manifest['name'] = appName();
+    $manifest['short_name'] = appShortName();
+    header('Content-Type: application/manifest+json; charset=utf-8');
+    header('Cache-Control: no-cache');
+    echo json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -45,7 +56,7 @@ if ($file === 'robots') {
 }
 
 if ($file === 'llms') {
-    $name = APP_SHORT_NAME;
+    $name = appShortName();
     $register = siteUrl('modules/auth/register.php');
     $privacy = siteUrl('privacy.php');
     $terms = siteUrl('terms.php');

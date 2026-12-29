@@ -2,10 +2,10 @@
 require_once __DIR__ . '/auth.php';
 // Public pages set $pagePath (their address) and $pageDescription. All other pages are private
 // or useless as a search result, so search engines are told to leave them out.
-$pageTitle = $fullTitle ?? (isset($pageTitle) && $pageTitle !== '' ? $pageTitle . ' — ' . APP_SHORT_NAME : APP_NAME);
+$pageTitle = $fullTitle ?? (isset($pageTitle) && $pageTitle !== '' ? $pageTitle . ' — ' . appShortName() : appName());
 $isPublicPage = isset($pagePath);
 $pageDescription ??= 'Daily medicine checklist, dose alarms, stock and prescriptions for you and your family.';
-$isLoggedIn = isAuthenticated();
+$isLoggedIn = isAuthenticated() && empty($previewAsGuest); // the admin looks at the home page as a visitor sees it
 $language = currentLanguage();
 if ($language !== ($_COOKIE['mm_lang'] ?? 'en') || isset($_GET['lang'])) {
     if ($isLoggedIn) {
@@ -35,7 +35,7 @@ if ($language !== 'en') {
     ob_start('translateHtml');
 }
 ?><!DOCTYPE html>
-<html lang="<?= e($language) ?>" data-theme="<?= $theme === 'dark' ? 'dark' : 'light' ?>" data-text="<?= e(preference('mm_text', APP_TEXT_SIZES, 'normal')) ?>">
+<html lang="<?= e($language) ?>" data-theme="<?= $theme === 'dark' ? 'dark' : 'light' ?>" data-text="<?= e(preference('mm_text', APP_TEXT_SIZES, 'normal')) ?>" data-menu="<?= e(preference('mm_menu', ['wide' => 1, 'small' => 1], 'wide')) ?>">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -47,9 +47,9 @@ if ($language !== 'en') {
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
-    <meta name="apple-mobile-web-app-title" content="<?= e(APP_SHORT_NAME) ?>">
+    <meta name="apple-mobile-web-app-title" content="<?= e(appShortName($language)) ?>">
     <title><?= e($pageTitle) ?></title>
-    <link rel="manifest" href="<?= e(appUrl('manifest.json')) ?>">
+    <link rel="manifest" href="<?= e(appUrl('seo.php?file=manifest')) ?>">
     <link rel="icon" type="image/svg+xml" href="<?= e(appUrl('assets/icons/icon.svg')) ?>">
     <link rel="icon" type="image/png" sizes="192x192" href="<?= e(appUrl('assets/icons/icon-192.png')) ?>">
     <link rel="apple-touch-icon" sizes="192x192" href="<?= e(appUrl('assets/icons/icon-192.png')) ?>">
@@ -59,7 +59,7 @@ if ($language !== 'en') {
     <link rel="alternate" hreflang="bn" href="<?= e($publicUrl('bn')) ?>">
     <link rel="alternate" hreflang="x-default" href="<?= e($publicUrl('en')) ?>">
     <meta property="og:type" content="website">
-    <meta property="og:site_name" content="<?= e(APP_SHORT_NAME) ?>">
+    <meta property="og:site_name" content="<?= e(appShortName($language)) ?>">
     <meta property="og:title" content="<?= e($pageTitle) ?>">
     <meta property="og:description" content="<?= e($pageDescription) ?>">
     <meta property="og:url" content="<?= e($publicUrl($language)) ?>">
@@ -85,10 +85,10 @@ if ($language !== 'en') {
     <div class="min-h-screen flex flex-col">
         <header class="sticky top-0 z-40 border-b border-slate-200/80 bg-white/85 backdrop-blur-md no-print" style="padding-top: var(--safe-top);">
             <div class="<?= $isLoggedIn ? 'px-4 sm:px-6 lg:px-8' : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8' ?> h-16 flex items-center justify-between gap-2 sm:gap-4">
-                <a href="<?= e(appUrl($isLoggedIn ? 'modules/dashboard/index.php' : '')) ?>" class="flex items-center gap-2 sm:gap-2.5 shrink-0">
-                    <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(APP_SHORT_NAME) ?>" class="h-8 w-8 sm:h-9 sm:w-9 rounded-xl shadow-sm shrink-0">
-                    <div class="leading-tight">
-                        <span class="block text-[14px] sm:text-[15px] font-bold tracking-tight text-slate-900 whitespace-nowrap"><?= e(APP_SHORT_NAME) ?></span>
+                <a href="<?= e(appUrl($isLoggedIn ? 'modules/dashboard/index.php' : '')) ?>" class="flex min-w-0 items-center gap-2 sm:gap-2.5">
+                    <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(appShortName()) ?>" class="h-8 w-8 sm:h-9 sm:w-9 rounded-xl shadow-sm shrink-0">
+                    <div class="min-w-0 leading-tight<?= $isLoggedIn ? '' : ' brand-name' ?>">
+                        <span class="block truncate text-[14px] sm:text-[15px] font-bold tracking-tight text-slate-900"><?= e(appShortName()) ?></span>
                         <?php if ($isLoggedIn): ?>
                             <span class="hidden sm:block text-[11px] font-medium text-slate-500">Patient Care Workspace</span>
                         <?php endif; ?>
@@ -125,7 +125,7 @@ if ($language !== 'en') {
                         </div>
                     <?php else: ?>
                         <a href="<?= e(appUrl('modules/auth/login.php')) ?>" class="hidden sm:inline-flex items-center rounded-xl px-2.5 sm:px-3.5 py-2 text-[13px] sm:text-sm font-semibold text-slate-700 hover:bg-slate-100 transition min-h-[40px] whitespace-nowrap">Sign in</a>
-                        <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="inline-flex items-center rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-[13px] sm:text-sm font-semibold text-white hover:bg-teal-800 transition shadow-sm min-h-[40px] whitespace-nowrap">Get started</a>
+                        <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="inline-flex items-center rounded-xl bg-teal-700 px-3 sm:px-4 py-2 text-[13px] sm:text-sm font-semibold text-white hover:bg-teal-800 transition shadow-sm min-h-[40px] max-w-[42vw]"><span class="truncate"><?= e(siteText('header_button')) ?></span></a>
                     <?php endif; ?>
                 </div>
             </div>

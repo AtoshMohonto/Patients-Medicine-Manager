@@ -7,7 +7,7 @@ declare(strict_types=1);
  * database this is a single small query per request. The same definitions are in
  * database_schema.sql. After adding a step, raise SCHEMA_VERSION.
  */
-const SCHEMA_VERSION = '4';
+const SCHEMA_VERSION = '6';
 
 function ensureCurrentSchema(PDO $pdo): void
 {
@@ -15,9 +15,11 @@ function ensureCurrentSchema(PDO $pdo): void
     if ($done) {
         return;
     }
+    $version = '';
     try {
         // Written after the last step, so it proves that all of them finished
-        if (appSetting($pdo, 'schema_version') === SCHEMA_VERSION) {
+        $version = appSetting($pdo, 'schema_version');
+        if ($version === SCHEMA_VERSION) {
             $done = true;
             return;
         }
@@ -128,6 +130,9 @@ function ensureCurrentSchema(PDO $pdo): void
         ['users', 'last_login_at', 'DATETIME NULL'],
         ['users', 'language', "VARCHAR(5) NOT NULL DEFAULT 'en'"],
         ['medicines', 'low_stock_limit', 'INT NULL AFTER stock_quantity'],
+        ['medicines', 'pack_size', 'INT NULL AFTER low_stock_limit'],
+        ['medicines', 'unit_price', 'DECIMAL(10,2) NULL AFTER pack_size'],
+        ['medicines', 'tracking_start_date', 'DATE NULL AFTER start_date'],
         ['prescription_items', 'dose_times', 'VARCHAR(100) NULL AFTER night_dose'],
         ['prescription_items', 'times_dose', 'VARCHAR(50) NULL AFTER dose_times'],
     ];
@@ -157,6 +162,15 @@ function ensureCurrentSchema(PDO $pdo): void
     // Keeps "Doses taken today" on the admin dashboard fast with many users
     if ($pdo->query("SHOW INDEX FROM daily_medications WHERE Key_name = 'idx_daily_meds_date'")->fetch() === false) {
         $pdo->exec('ALTER TABLE daily_medications ADD INDEX idx_daily_meds_date (medication_date, status)');
+    }
+
+    // Medicines written only in a prescription had no stock to count down. Once only, so that
+    // medicines a person removed since then do not come back.
+    if ((int) $version < 5) {
+        require_once __DIR__ . '/schedule.php';
+        foreach ($pdo->query('SELECT DISTINCT user_id FROM prescription_items')->fetchAll(PDO::FETCH_COLUMN) as $prescribedUser) {
+            createMissingStockRecords($pdo, (int) $prescribedUser);
+        }
     }
 
     setAppSetting($pdo, 'schema_version', SCHEMA_VERSION);

@@ -73,7 +73,7 @@ require_once __DIR__ . '/../../includes/header.php';
 <main class="flex-1 flex items-center justify-center px-4 py-10 sm:py-16">
     <div class="w-full max-w-md app-card rounded-3xl p-6 sm:p-8">
         <div class="flex items-center gap-3 mb-6">
-            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(APP_SHORT_NAME) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
+            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(appShortName()) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
             <div>
                 <h1 class="text-xl font-bold tracking-tight text-slate-900">Create account</h1>
                 <p class="text-sm text-slate-500">Organize medicines for yourself or family</p>

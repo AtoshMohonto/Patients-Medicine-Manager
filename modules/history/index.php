@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
-require_once __DIR__ . '/../../includes/schedule.php';
+require_once __DIR__ . '/../../includes/alarms.php';
 require_once __DIR__ . '/../medicines/medicine_db.php';
 
 requireAuth();
@@ -54,6 +54,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $error = 'Please choose a valid date.';
             } elseif (!isDosePeriod($period)) {
                 $error = 'Please choose the time of the dose.';
+            } elseif ($status === 'taken' && doseOpensAt(alarmSettings($pdo, $userId), $period, new DateTimeImmutable($medDate)) > new DateTimeImmutable()) {
+                $error = 'It is not time for this dose yet.';
             } else {
                 $pdo->beginTransaction();
                 try {
@@ -246,7 +248,7 @@ require_once __DIR__ . '/../../includes/header.php';
 
             <!-- Print Header -->
             <div class="hidden print:block border-b border-slate-300 pb-3 mb-4">
-                <p class="text-xs font-semibold uppercase tracking-wider text-teal-700"><?= e(APP_NAME) ?></p>
+                <p class="text-xs font-semibold uppercase tracking-wider text-teal-700"><?= e(appName()) ?></p>
                 <h2 class="text-xl font-bold text-slate-900">Medication History Summary — <?= e($_SESSION['name'] ?? 'Patient') ?></h2>
                 <p class="text-xs text-slate-500">Generated <?= e(date('Y-m-d H:i')) ?> · Filter: <?= $range === 'all' ? 'All time' : "Last {$range} days" ?></p>
             </div>
@@ -275,7 +277,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <?php if ($hasPriorStarted): ?>
                 <div class="flex items-start gap-2.5 rounded-2xl border border-teal-200/80 bg-teal-50/60 px-4 py-3 text-xs text-teal-900">
                     <?= icon('check-circle', 'w-4 h-4 text-teal-700 shrink-0 mt-0.5') ?>
-                    <span>Some medicines were started before you began using <?= e(APP_SHORT_NAME) ?>. Days before each medicine's tracking start date (earliest: <strong><?= e($earliestTracking) ?></strong>) are <strong>not counted as missed</strong>. You can optionally add past records using <strong>Log Past Dose</strong>.</span>
+                    <span>Some medicines were started before you began using <?= e(appShortName()) ?>. Days before each medicine's tracking start date (earliest: <strong><?= e($earliestTracking) ?></strong>) are <strong>not counted as missed</strong>. You can optionally add past records using <strong>Log Past Dose</strong>.</span>
                 </div>
             <?php endif; ?>
 

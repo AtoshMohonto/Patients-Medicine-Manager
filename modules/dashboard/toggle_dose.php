@@ -2,75 +2,26 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../../includes/auth.php';
-require_once __DIR__ . '/../../includes/schedule.php';
+require_once __DIR__ . '/../../includes/alarms.php';
 
-header('Content-Type: application/json; charset=utf-8');
-
-if (!isAuthenticated()) {
-    http_response_code(401);
-    echo json_encode(['ok' => false, 'error' => 'Please sign in again.']);
-    exit;
-}
-
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    http_response_code(405);
-    echo json_encode(['ok' => false, 'error' => 'Method not allowed.']);
-    exit;
-}
-
-$raw = file_get_contents('php://input');
-$payload = json_decode($raw ?: '', true);
-if (!is_array($payload)) {
-    $payload = $_POST;
-}
-
-$csrf = (string) ($payload['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-if (!verifyCsrf($csrf)) {
-    http_response_code(403);
-    echo json_encode(['ok' => false, 'error' => 'Security token expired. Please refresh the page.']);
-    exit;
-}
-
-$userId = (int) $_SESSION['user_id'];
-$medicationName = trim((string) ($payload['medication_name'] ?? ''));
-$dosePeriod = (string) ($payload['dose_period'] ?? '');
-$status = (string) ($payload['status'] ?? '');
-$doseLabel = trim((string) ($payload['dose_label'] ?? '1'));
-$familyMemberIdRaw = $payload['family_member_id'] ?? null;
-$familyMemberId = ($familyMemberIdRaw === null || $familyMemberIdRaw === '' || (int) $familyMemberIdRaw === 0)
-    ? null
-    : (int) $familyMemberIdRaw;
-$explicitInvId = !empty($payload['inventory_medicine_id']) ? (int) $payload['inventory_medicine_id'] : null;
-$medicationDate = trim((string) ($payload['medication_date'] ?? date('Y-m-d')));
-if (validDate($medicationDate) === null) {
-    $medicationDate = date('Y-m-d');
-}
-
-$allowedStatuses = ['pending', 'taken'];
-
-if ($medicationName === '' || !isDosePeriod($dosePeriod) || !in_array($status, $allowedStatuses, true)) {
-    http_response_code(400);
-    echo json_encode(['ok' => false, 'error' => 'Invalid dose details.']);
-    exit;
-}
-
-$deductQty = parseDoseCount($doseLabel);
-
-try {
-    $pdo = getDbConnection();
-    $pdo->beginTransaction();
-    // One dose change at a time per account, so a double tap or two phones cannot log or deduct twice
-    $pdo->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE')->execute([$userId]);
+/** Marks one dose as taken or pending and keeps the stock in step. Needs an open transaction. */
+function setDoseStatus(PDO $pdo, int $userId, array $dose, string $status, string $medicationDate, array $settings): array
+{
+    $medicationName = trim((string) ($dose['medication_name'] ?? ''));
+    $dosePeriod = (string) ($dose['dose_period'] ?? '');
+    if ($medicationName === '' || !isDosePeriod($dosePeriod)) {
+        throw new InvalidArgumentException('Invalid dose details.', 400);
+    }
+    $familyMemberId = (int) ($dose['family_member_id'] ?? 0) ?: null;
+    $explicitInvId = !empty($dose['inventory_medicine_id']) ? (int) $dose['inventory_medicine_id'] : null;
+    $deductQty = parseDoseCount(trim((string) ($dose['dose_label'] ?? '1')));
 
     // Verify ownership of family_member_id if provided
     if ($familyMemberId !== null) {
         $checkMember = $pdo->prepare('SELECT id FROM family_members WHERE id = ? AND user_id = ? LIMIT 1');
         $checkMember->execute([$familyMemberId, $userId]);
         if (!$checkMember->fetch()) {
-            $pdo->rollBack();
-            http_response_code(403);
-            echo json_encode(['ok' => false, 'error' => 'Invalid family member.']);
-            exit;
+            throw new InvalidArgumentException('Invalid family member.', 403);
         }
     }
 
@@ -87,6 +38,13 @@ try {
     );
     $existingStmt->execute([$userId, $familyMemberId, $medicationName, $dosePeriod, $medicationDate]);
     $existingRow = $existingStmt->fetch();
+
+    if ($status === 'taken' && ($existingRow['status'] ?? '') !== 'taken') {
+        $opens = doseOpensAt($settings, $dosePeriod, new DateTimeImmutable($medicationDate));
+        if ($opens > new DateTimeImmutable()) {
+            throw new InvalidArgumentException('Not time for this dose yet. You can mark it from ' . $opens->format('g:i A') . '.', 409);
+        }
+    }
 
     $wasDeducted = $existingRow && (int) $existingRow['stock_deducted'] === 1;
     // Undoing a deducted dose must refill the same medicine it was taken from, never a lookalike.
@@ -182,24 +140,77 @@ try {
         ]);
     }
 
-    $pdo->commit();
-
-    echo json_encode([
-        'ok' => true,
-        'status' => $status,
-        'date' => $medicationDate,
+    return [
         'stock_changed' => $stockChanged,
         'inventory_id' => $finalInvId,
         'new_stock' => $newStock,
         'stock_med_name' => $invRow ? (string) $invRow['medicine_name'] : null,
         'is_shared' => $invRow ? ((int) $invRow['is_shared'] === 1) : false,
         'deduct_on_take' => $invRow ? ((int) $invRow['deduct_on_take'] === 1) : false,
-    ]);
+    ];
+}
+
+header('Content-Type: application/json; charset=utf-8');
+
+if (!isAuthenticated()) {
+    http_response_code(401);
+    echo json_encode(['ok' => false, 'error' => 'Please sign in again.']);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['ok' => false, 'error' => 'Method not allowed.']);
+    exit;
+}
+
+$raw = file_get_contents('php://input');
+$payload = json_decode($raw ?: '', true);
+if (!is_array($payload)) {
+    $payload = $_POST;
+}
+
+$csrf = (string) ($payload['csrf_token'] ?? $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+if (!verifyCsrf($csrf)) {
+    http_response_code(403);
+    echo json_encode(['ok' => false, 'error' => 'Security token expired. Please refresh the page.']);
+    exit;
+}
+
+$userId = (int) $_SESSION['user_id'];
+$status = (string) ($payload['status'] ?? '');
+// "doses" is a list (mark all taken); without it the payload itself is the one dose
+$doses = $payload['doses'] ?? [$payload];
+$medicationDate = trim((string) ($payload['medication_date'] ?? date('Y-m-d')));
+if (validDate($medicationDate) === null) {
+    $medicationDate = date('Y-m-d');
+}
+
+try {
+    if (!in_array($status, ['pending', 'taken'], true) || !is_array($doses) || !$doses || count($doses) > 200 || count(array_filter($doses, 'is_array')) !== count($doses)) {
+        throw new InvalidArgumentException('Invalid dose details.', 400);
+    }
+    $pdo = getDbConnection();
+    $pdo->beginTransaction();
+    // One dose change at a time per account, so a double tap or two phones cannot log or deduct twice
+    $pdo->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE')->execute([$userId]);
+    $settings = alarmSettings($pdo, $userId);
+    $results = [];
+    foreach ($doses as $dose) {
+        $results[] = setDoseStatus($pdo, $userId, $dose, $status, $medicationDate, $settings);
+    }
+    $pdo->commit();
+
+    echo json_encode(['ok' => true, 'status' => $status, 'date' => $medicationDate, 'results' => $results] + $results[0]);
 } catch (Throwable $e) {
+    // Nothing is saved unless every dose could be saved
     if (isset($pdo) && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log('[MedManager Dose Toggle] ' . $e->getMessage());
-    http_response_code(500);
-    echo json_encode(['ok' => false, 'error' => 'Could not update dose status.']);
+    $invalid = $e instanceof InvalidArgumentException;
+    if (!$invalid) {
+        error_log('[MedManager Dose Toggle] ' . $e->getMessage());
+    }
+    http_response_code($invalid ? $e->getCode() : 500);
+    echo json_encode(['ok' => false, 'error' => $invalid ? $e->getMessage() : 'Could not update dose status.']);
 }

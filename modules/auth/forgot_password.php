@@ -34,7 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && mailReady()) {
                 $token = bin2hex(random_bytes(32));
                 $pdo->prepare('INSERT INTO password_resets (token_hash, user_id, created_at) VALUES (?, ?, ?)')->execute([hash('sha256', $token), $user['id'], time()]);
                 $t = static fn (string $text): string => translateText($text, (string) $user['language']);
-                sendAppMail((string) $user['email'], $t('Choose a new password') . ' - ' . APP_SHORT_NAME,
+                sendAppMail((string) $user['email'], $t('Choose a new password') . ' - ' . appShortName((string) $user['language']),
                     $t('Open this link to choose a new password. It works once, for 1 hour:') . "\r\n\r\n"
                     . siteUrl('modules/auth/reset_password.php?token=' . $token) . "\r\n\r\n"
                     . $t('If you did not ask for this, ignore this email. Your password stays the same.') . "\r\n");

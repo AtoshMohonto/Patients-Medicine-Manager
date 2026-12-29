@@ -6,9 +6,18 @@ if (isset($_GET['logout'])) {
     logoutUser();
 }
 
+// "Admin login" on the home page. Same form and checks; an admin lands on the admin dashboard.
+$adminLogin = isset($_GET['admin']);
+
 if (isAuthenticated()) {
-    header('Location: ' . appUrl('modules/dashboard/index.php'));
+    header('Location: ' . appUrl($adminLogin && isAdmin() ? 'admin/index.php' : 'modules/dashboard/index.php'));
     exit;
+}
+
+if ($adminLogin) {
+    $_SESSION['after_login'] = 'admin/index.php';
+} elseif ($_SERVER['REQUEST_METHOD'] === 'GET' && str_starts_with((string) ($_SESSION['after_login'] ?? ''), 'admin/')) {
+    unset($_SESSION['after_login']);
 }
 
 $error = null;
@@ -67,16 +76,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-$pageTitle = 'Sign in';
+$pageTitle = $adminLogin ? 'Admin login' : 'Sign in';
 require_once __DIR__ . '/../../includes/header.php';
 ?>
 <main class="flex-1 flex items-center justify-center px-4 py-10 sm:py-16">
     <div class="w-full max-w-md app-card rounded-3xl p-6 sm:p-8">
         <div class="flex items-center gap-3 mb-6">
-            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(APP_SHORT_NAME) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
+            <img src="<?= e(appUrl('assets/icons/icon-192.png')) ?>" alt="<?= e(appShortName()) ?>" class="h-11 w-11 rounded-2xl shadow-sm">
             <div>
-                <h1 class="text-xl font-bold tracking-tight text-slate-900">Sign in</h1>
-                <p class="text-sm text-slate-500">Continue to your care schedule</p>
+                <h1 class="text-xl font-bold tracking-tight text-slate-900"><?= $adminLogin ? 'Admin login' : 'Sign in' ?></h1>
+                <p class="text-sm text-slate-500"><?= $adminLogin ? 'For the person who runs this site' : 'Continue to your care schedule' ?></p>
             </div>
         </div>
 
@@ -87,7 +96,7 @@ require_once __DIR__ . '/../../includes/header.php';
             </div>
         <?php endif; ?>
 
-        <form class="space-y-4" method="post" action="<?= e(appUrl('modules/auth/login.php')) ?>" novalidate>
+        <form class="space-y-4" method="post" action="<?= e(appUrl('modules/auth/login.php' . ($adminLogin ? '?admin=1' : ''))) ?>" novalidate>
             <?= csrfField() ?>
             <div>
                 <label for="login-email" class="mb-1.5 block text-sm font-medium text-slate-700">Email address</label>
@@ -105,8 +114,12 @@ require_once __DIR__ . '/../../includes/header.php';
         </form>
 
         <p class="mt-6 text-center text-sm text-slate-600">
-            New here?
-            <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="font-semibold text-teal-700 hover:underline">Create an account</a>
+            <?php if ($adminLogin): ?>
+                <a href="<?= e(appUrl('modules/auth/login.php')) ?>" class="font-semibold text-teal-700 hover:underline">Not an admin? Sign in here</a>
+            <?php else: ?>
+                New here?
+                <a href="<?= e(appUrl('modules/auth/register.php')) ?>" class="font-semibold text-teal-700 hover:underline">Create an account</a>
+            <?php endif; ?>
         </p>
     </div>
 </main>

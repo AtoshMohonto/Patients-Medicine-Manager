@@ -120,6 +120,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'intake_frequency' => $frequency,
                 'stock_quantity' => $stockQty,
                 'low_stock_limit' => $lowLimit === '' ? null : max(0, min(100000, (int) $lowLimit)),
+                'pack_size' => parsePackSize($row['pack_size'] ?? ''),
+                'unit_price' => parsePrice($row['unit_price'] ?? ''),
                 'expiry_date' => $expiryDate !== '' ? $expiryDate : null,
                 'start_date' => $startDate !== '' ? $startDate : null,
                 'duration_value' => $durationValue,
@@ -201,18 +203,16 @@ require_once __DIR__ . '/../../includes/header.php';
 
                 <div id="medRowsContainer" class="space-y-4"></div>
 
-                <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
-                    <button type="button" id="addAnotherMedBtn" class="btn-secondary">
-                        <?= icon('plus-circle', 'w-4 h-4 text-teal-700') ?>
-                        <span>Add another medicine</span>
-                    </button>
+                <button type="button" id="addAnotherMedBtn" class="btn-secondary w-full sm:w-auto">
+                    <?= icon('plus-circle', 'w-4 h-4 text-teal-700') ?>
+                    <span>Add another medicine</span>
+                </button>
 
-                    <div class="flex gap-2.5">
-                        <a href="<?= e(appUrl('modules/medicines/view.php')) ?>" class="btn-secondary flex-1 sm:flex-none">Cancel</a>
-                        <button type="submit" class="btn-primary flex-1 sm:flex-none sm:px-8" id="saveMedsBtn">
-                            Save medicine
-                        </button>
-                    </div>
+                <div class="save-bar">
+                    <a href="<?= e(appUrl('modules/medicines/view.php')) ?>" class="btn-secondary flex-1 sm:flex-none">Cancel</a>
+                    <button type="submit" class="btn-primary flex-1 sm:flex-none sm:px-8" id="saveMedsBtn">
+                        Save medicine
+                    </button>
                 </div>
             </form>
         </div>
@@ -227,7 +227,7 @@ require_once __DIR__ . '/../../includes/header.php';
   var FAMILY_MEMBERS = <?= json_encode($familyMembers, JSON_HEX_TAG) ?>;
   var PRESCRIPTIONS = <?= json_encode($prescriptions, JSON_HEX_TAG) ?>;
   var TODAY = <?= json_encode(date('Y-m-d')) ?>;
-  var QUICK_FREQS = ['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 8 hours', 'As needed (PRN)', 'Once a month'];
+  var QUICK_FREQS = ['1-0-1', '1-1-1', '1-0-0', '0-0-1', 'Every 6 hours', 'Every 8 hours', 'As needed (PRN)', 'Once a month'];
   var INITIAL_ROWS = <?= json_encode($submittedRows, JSON_HEX_TAG) ?>;
 
   var container = document.getElementById('medRowsContainer');
@@ -304,6 +304,7 @@ require_once __DIR__ . '/../../includes/header.php';
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Intake frequency <span class="text-xs font-normal text-slate-400">(select or type)</span></label>' +
           '<input type="text" list="frequency-presets" name="items[' + idx + '][intake_frequency]" maxlength="100" class="app-input freq-input" value="' + esc(data.intake_frequency) + '" placeholder="Choose or write custom..." required>' +
           '<div class="mt-2 flex flex-wrap gap-1.5">' + freqChips + '</div>' +
+          '<p class="mt-1.5 text-[11px] text-slate-500">&quot;Every 6 hours&quot; means 6 AM, 12 noon, 6 PM and 10 PM. If the doctor wants doses at night too, choose &quot;Every 6 hours, day and night&quot;.</p>' +
           '<p class="mt-1.5 text-[11px] text-slate-500">Morning-noon-night such as 1-0-1, &quot;Every 8 hours&quot;, or times such as 06:00, 14:00 put it on Today and in the alarms. For anything else, use a prescription or a reminder.</p>' +
         '</div>' +
 
@@ -330,6 +331,15 @@ require_once __DIR__ . '/../../includes/header.php';
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Current stock quantity</label>' +
           '<input type="number" min="0" inputmode="numeric" name="items[' + idx + '][stock_quantity]" class="app-input tabular-nums" value="' + esc(data.stock_quantity != null ? data.stock_quantity : '0') + '">' +
+          '<p class="mt-1.5 text-[11px] text-slate-500">Count single pieces: 3 strips of 10 is 30.</p>' +
+        '</div>' +
+        '<div>' +
+          '<label class="mb-1.5 block text-sm font-medium text-slate-700">Pieces in one strip</label>' +
+          '<input type="number" min="1" inputmode="numeric" name="items[' + idx + '][pack_size]" class="app-input tabular-nums" value="' + esc(data.pack_size) + '" placeholder="Optional">' +
+        '</div>' +
+        '<div>' +
+          '<label class="mb-1.5 block text-sm font-medium text-slate-700">Price of one piece</label>' +
+          '<input type="number" min="0" step="0.01" inputmode="decimal" name="items[' + idx + '][unit_price]" class="app-input tabular-nums" value="' + esc(data.unit_price) + '" placeholder="Optional">' +
         '</div>' +
         '<div>' +
           '<label class="mb-1.5 block text-sm font-medium text-slate-700">Low stock alert below</label>' +
@@ -457,6 +467,8 @@ require_once __DIR__ . '/../../includes/header.php';
       }
     }
     if (item.unit_mrp !== null && !isNaN(item.unit_mrp)) {
+      var priceInput = card.querySelector('input[name$="[unit_price]"]');
+      if (priceInput && priceInput.value === '') priceInput.value = Number(item.unit_mrp).toFixed(2);
       window.mmToast('Selected ' + item.brand_name + ' · Ref MRP ' + Number(item.unit_mrp).toFixed(2), 'success');
     }
   });

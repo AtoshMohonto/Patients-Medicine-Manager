@@ -135,7 +135,7 @@ require_once __DIR__ . '/../../includes/header.php';
             <section class="app-card rounded-3xl p-5 sm:p-8">
                 <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-slate-200">
                     <div>
-                        <p class="text-[11px] font-semibold uppercase tracking-widest text-teal-700"><?= e(APP_NAME) ?></p>
+                        <p class="text-[11px] font-semibold uppercase tracking-widest text-teal-700"><?= e(appName()) ?></p>
                         <h2 class="mt-1 text-2xl font-bold tracking-tight text-slate-900">Medical Test Report</h2>
                         <p class="mt-1 text-sm text-slate-500">Prepared for <?= e($_SESSION['name'] ?? 'Patient') ?></p>
                     </div>

@@ -2,7 +2,7 @@
 require_once __DIR__ . '/includes/auth.php';
 
 $pageTitle = 'Privacy Policy';
-$pageDescription = 'What ' . APP_SHORT_NAME . ' stores about you and your family, who can see it, and how to download or delete it.';
+$pageDescription = 'What ' . appShortName() . ' stores about you and your family, who can see it, and how to download or delete it.';
 $pagePath = 'privacy.php';
 $contact = APP_CONTACT_EMAIL !== ''
     ? '<a href="mailto:' . e(APP_CONTACT_EMAIL) . '">' . e(APP_CONTACT_EMAIL) . '</a>'
@@ -39,7 +39,7 @@ require_once __DIR__ . '/includes/header.php';
         </ul>
 
         <h2>Cookies and device storage</h2>
-        <p>One session cookie keeps you signed in; it is removed when you close the browser or sign out. Three more cookies remember your language, light or dark mode and text size for a year. The app also saves a few things on your device: its design files, so that it opens quickly, and which alarms have already rung. There are no advertising or analytics cookies.</p>
+        <p>One session cookie keeps you signed in; it is removed when you close the browser or sign out. Four more cookies remember your language, light or dark mode, text size and the width of the desktop menu for a year. The app also saves a few things on your device: its design files, so that it opens quickly, and which alarms have already rung. There are no advertising or analytics cookies.</p>
 
         <h2>How long it is kept</h2>
         <p>Until you delete it. Deleting your account removes your records and uploaded files from the site straight away. Copies in the hosting company's backups disappear when those backups expire.</p>
@@ -47,7 +47,7 @@ require_once __DIR__ . '/includes/header.php';
         <h2>Your choices</h2>
         <ul>
             <li><strong>Download:</strong> More, then Import &amp; Export, gives you all your records as a CSV file.</li>
-            <li><strong>Correct or remove:</strong> your records can be changed or deleted inside the app.</li>
+            <li><strong>Correct or remove:</strong> your records can be changed or deleted inside the app. To clear many at once: More, then Settings, then Reset data.</li>
             <li><strong>Delete everything:</strong> More, then Settings, then Change password, then Delete my account.</li>
             <li><strong>Notifications:</strong> can be turned off in the app or in your browser at any time.</li>
         </ul>

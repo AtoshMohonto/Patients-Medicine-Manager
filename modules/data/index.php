@@ -171,6 +171,8 @@ require_once __DIR__ . '/../../includes/header.php';
                     </a>
                 </div>
             </section>
+
+            <p class="px-1 text-sm"><a href="<?= e(appUrl('modules/settings/reset.php')) ?>" class="inline-flex items-center gap-2 min-h-[40px] font-semibold text-rose-700 hover:underline"><?= icon('repeat', 'w-4 h-4') ?> Reset data</a></p>
         </div>
     </main>
 </div>

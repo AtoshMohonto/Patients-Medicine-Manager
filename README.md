@@ -18,9 +18,9 @@ Plain PHP 8.1+ and MySQL/MariaDB. No framework, no Composer, nothing to build on
 
 | Folder | Contents |
 | --- | --- |
-| `admin` | Admin dashboard, users, medicine catalog |
+| `admin` | Admin dashboard, users, medicine catalog, home page texts and app name (`site.php`) |
 | `modules` | One folder per feature |
-| `includes` | Shared code. `schedule.php` decides what is due each day (used by Today, alarms and history) |
+| `includes` | Shared code. `schedule.php` decides what is due each day (used by Today, alarms and history), `alarms.php` from when a dose can be marked |
 | `config` | Database and app settings |
 | `cron` | Job that sends dose alarms and family alerts |
 | `uploads` | Prescription files, never served directly |

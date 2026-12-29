@@ -179,6 +179,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ($addToStock && $medicineId !== null) {
                         adjustMedicineStock($medicineId, $userId, $quantity);
                     }
+                    if ($medicineId !== null) {
+                        $pdo->prepare('UPDATE medicines SET unit_price = ? WHERE id = ? AND user_id = ?')->execute([$unitMrp, $medicineId, $userId]);
+                    }
 
                     $reminderNote = completeReminder($pdo, $userId, (int) ($_POST['reminder_id'] ?? 0));
                     $pdo->commit();

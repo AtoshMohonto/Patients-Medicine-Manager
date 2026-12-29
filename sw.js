@@ -2,7 +2,7 @@
  * Caches ONLY static shell assets and the offline fallback page.
  * Dynamic PHP / MySQL responses are NEVER cached so dose statuses stay real-time.
  */
-const CACHE_NAME = 'medmanager-static-v4';
+const CACHE_NAME = 'medmanager-static-v6';
 
 const STATIC_ASSETS = [
   './offline.html',

@@ -148,6 +148,17 @@
     document.cookie = 'mm_theme=' + next + '; path=/; max-age=31536000; samesite=lax';
   });
 
+  // ── Desktop side menu: names and icons, or icons only ──────────────────────
+  document.addEventListener('click', function (e) {
+    var button = e.target.closest('[data-menu-toggle]');
+    if (!button) return;
+    var next = document.documentElement.getAttribute('data-menu') === 'small' ? 'wide' : 'small';
+    document.documentElement.setAttribute('data-menu', next);
+    button.setAttribute('aria-expanded', next === 'wide' ? 'true' : 'false');
+    document.cookie = 'mm_menu=' + next + '; path=/; max-age=31536000; samesite=lax';
+    window.dispatchEvent(new Event('resize')); // charts fit the new width
+  });
+
   // ── Copy and share links ───────────────────────────────────────────────────
   document.addEventListener('click', function (e) {
     var copy = e.target.closest('[data-copy]');

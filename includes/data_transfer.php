@@ -48,7 +48,7 @@ function transferSchema(): array
             'refs' => ['family_member_id' => $member, 'doctor_id' => ['doctor', false]],
             'key' => ['start_date', 'family_member_id', 'doctor_name', 'medication_name']],
         'medicine' => ['table' => 'medicines', 'label' => 'Medicines',
-            'cols' => ['medicine_name' => ['s', 150, $req], 'form_type' => ['e', TRANSFER_FORMS, 'Tablet'], 'dosage_strength' => ['s', 50, 'Not specified'], 'intake_frequency' => ['s', 100, 'Not specified'], 'stock_quantity' => ['i', 2147483647, '0'], 'low_stock_limit' => ['i', 100000, null], 'expiry_date' => ['d', null, null], 'start_date' => ['d', null, null], 'duration_value' => ['i', 100000, null], 'duration_unit' => ['e', TRANSFER_UNITS, 'lifetime'], 'is_lifetime' => ['b', null, '0'], 'is_shared' => ['b', null, '0'], 'deduct_on_take' => ['b', null, '1'], 'opened_date' => ['d', null, null], 'open_shelf_days' => ['i', 100000, null], 'eye_target' => ['e', TRANSFER_EYES, null], 'special_instructions' => ['s', 60000, null], 'created_at' => $created],
+            'cols' => ['medicine_name' => ['s', 150, $req], 'form_type' => ['e', TRANSFER_FORMS, 'Tablet'], 'dosage_strength' => ['s', 50, 'Not specified'], 'intake_frequency' => ['s', 100, 'Not specified'], 'stock_quantity' => ['i', 2147483647, '0'], 'low_stock_limit' => ['i', 100000, null], 'pack_size' => ['i', 10000, null], 'unit_price' => ['f', 99999999, null], 'expiry_date' => ['d', null, null], 'start_date' => ['d', null, null], 'tracking_start_date' => ['d', null, null], 'duration_value' => ['i', 100000, null], 'duration_unit' => ['e', TRANSFER_UNITS, 'lifetime'], 'is_lifetime' => ['b', null, '0'], 'is_shared' => ['b', null, '0'], 'deduct_on_take' => ['b', null, '1'], 'opened_date' => ['d', null, null], 'open_shelf_days' => ['i', 100000, null], 'eye_target' => ['e', TRANSFER_EYES, null], 'special_instructions' => ['s', 60000, null], 'created_at' => $created],
             'refs' => ['family_member_id' => $member, 'prescription_id' => ['prescription', false]],
             'key' => ['medicine_name', 'form_type', 'dosage_strength', 'family_member_id']],
         'prescription_item' => ['table' => 'prescription_items', 'label' => 'Prescribed medicines',
@@ -89,7 +89,7 @@ function transferSchema(): array
 /** Columns of the simple medicine list. */
 function medicineCsvColumns(): array
 {
-    return ['medicine_name', 'form_type', 'dosage_strength', 'intake_frequency', 'stock_quantity', 'low_stock_limit', 'expiry_date', 'start_date', 'duration_unit', 'duration_value', 'family_member', 'is_shared', 'deduct_on_take', 'opened_date', 'open_shelf_days', 'eye_target', 'special_instructions'];
+    return ['medicine_name', 'form_type', 'dosage_strength', 'intake_frequency', 'stock_quantity', 'low_stock_limit', 'pack_size', 'unit_price', 'expiry_date', 'start_date', 'duration_unit', 'duration_value', 'family_member', 'is_shared', 'deduct_on_take', 'opened_date', 'open_shelf_days', 'eye_target', 'special_instructions'];
 }
 
 /* ── Writing CSV ──────────────────────────────────────────────────────────── */
@@ -422,6 +422,9 @@ function importUserCsv(PDO $pdo, int $userId, string $path, bool $updateExisting
                     $idMap[$type][$row['id']] = $newId;
                 }
             }
+        }
+        if ($isBackup) {
+            createMissingStockRecords($pdo, $userId); // backups made before every medicine had its own stock
         }
         $pdo->commit();
     } catch (Throwable $e) {

@@ -15,7 +15,7 @@ function sendAppMail(string $to, string $subject, string $body): bool
     }
     $encodedSubject = '=?UTF-8?B?' . base64_encode($subject) . '?=';
     $headers = [
-        'From: ' . APP_SHORT_NAME . ' <' . MAIL_FROM . '>',
+        'From: ' . (preg_match('/^[A-Za-z0-9 ]+$/', appShortName()) ? appShortName() : '=?UTF-8?B?' . base64_encode(appShortName()) . '?=') . ' <' . MAIL_FROM . '>',
         'MIME-Version: 1.0',
         'Content-Type: text/plain; charset=UTF-8',
         'Content-Transfer-Encoding: base64',

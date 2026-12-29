@@ -137,6 +137,10 @@
                             <span class="flex items-center gap-3"><?= icon('tag', 'w-5 h-5 text-slate-500') ?> Medicine Catalog</span>
                             <?= icon('chevron-right', 'w-4 h-4 text-slate-400') ?>
                         </a>
+                        <a href="<?= e(appUrl('admin/site.php')) ?>" class="flex items-center justify-between rounded-2xl px-4 py-3.5 text-sm font-medium text-slate-800 hover:bg-slate-50 active:bg-slate-100">
+                            <span class="flex items-center gap-3"><?= icon('home', 'w-5 h-5 text-slate-500') ?> Home Page &amp; Name</span>
+                            <?= icon('chevron-right', 'w-4 h-4 text-slate-400') ?>
+                        </a>
                     <?php endif; ?>
                     <button type="button" data-pwa-install class="hidden flex w-full items-center justify-between rounded-2xl px-4 py-3.5 text-sm font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100">
                         <span class="flex items-center gap-3"><?= icon('download', 'w-5 h-5') ?> Install App</span>

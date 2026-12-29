@@ -31,7 +31,7 @@ function renderDoctorReport(PDO $pdo, int $userId, ?int $memberId, int $days): v
     ?>
     <div class="space-y-5">
         <section class="app-card rounded-3xl p-5 sm:p-6">
-            <p class="text-[11px] font-semibold uppercase tracking-widest text-teal-700"><?= e(APP_NAME) ?></p>
+            <p class="text-[11px] font-semibold uppercase tracking-widest text-teal-700"><?= e(appName()) ?></p>
             <h2 class="mt-1 text-xl font-bold text-slate-900"><?= e($person['name']) ?></h2>
             <?php if ($person['date_of_birth']): ?><p class="text-sm text-slate-600"><span>Date of birth</span>: <span><?= e(date('M j, Y', (int) strtotime((string) $person['date_of_birth']))) ?></span></p><?php endif; ?>
             <p class="text-sm text-slate-600"><span><?= e(date('M j, Y', (int) strtotime($from))) ?></span> – <span><?= e(date('M j, Y')) ?></span></p>

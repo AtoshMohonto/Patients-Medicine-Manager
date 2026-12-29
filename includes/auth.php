@@ -5,6 +5,7 @@ require_once dirname(__DIR__) . '/config/database.php';
 require_once __DIR__ . '/icons.php';
 require_once __DIR__ . '/schema_upgrade.php';
 require_once __DIR__ . '/i18n.php';
+require_once __DIR__ . '/site_content.php';
 
 function isHttps(): bool
 {
@@ -262,7 +263,7 @@ function requireAuth(?string $requiredRole = null): void
         if ($requiredRole === 'admin') {
             $_SESSION['after_login'] = 'admin/index.php'; // opening /admin/ leads back there after signing in
         }
-        header('Location: ' . appUrl('modules/auth/login.php'));
+        header('Location: ' . appUrl('modules/auth/login.php' . ($requiredRole === 'admin' ? '?admin=1' : '')));
         exit;
     }
 
@@ -329,7 +330,7 @@ set_exception_handler(static function (Throwable $exception): void {
     }
     echo '<!DOCTYPE html><html lang="' . currentLanguage() . '"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<div style="font-family:sans-serif;max-width:32rem;margin:4rem auto;padding:0 1.25rem;color:#0f172a">'
-        . '<h1 style="font-size:1.25rem">' . e(APP_SHORT_NAME) . '</h1><p>' . e(translateText($message)) . '</p>'
+        . '<h1 style="font-size:1.25rem">' . e(appShortName()) . '</h1><p>' . e(translateText($message)) . '</p>'
         . '<p><a style="color:#0f766e" href="javascript:history.back()">' . e(translateText('Go back')) . '</a> &nbsp; <a style="color:#0f766e" href="' . e(appUrl('')) . '">' . e(translateText('Back to the app')) . '</a></p></div>';
 });
 
@@ -481,6 +482,7 @@ function frequencyPresets(): array
         '0-0-1 (Once daily - Night)',
         '0-1-0 (Once daily - Noon)',
         'Every 6 hours',
+        'Every 6 hours, day and night',
         'Every 8 hours',
         'Every 12 hours',
         'Once a week',

@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/../../includes/auth.php';
-require_once __DIR__ . '/../../includes/schedule.php';
+require_once __DIR__ . '/../../includes/alarms.php';
 requireAuth();
 
 $pdo = getDbConnection();
@@ -140,7 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $error = $uploadError;
             } elseif (validDate($startDate) === null) {
                 $error = 'A valid start date is required.';
-            } elseif (array_filter($medicineRows, static fn ($row): bool => is_array($row) && ($row['dose_mode'] ?? '') === 'times' && !parseDoseTimes((string) ($row['dose_times'] ?? '')))) {
+            } elseif (array_filter($medicineRows, static fn ($row): bool => is_array($row) && in_array($row['dose_mode'] ?? '', ['times', 'both'], true) && !parseDoseTimes((string) ($row['dose_times'] ?? '')))) {
                 $error = 'Add at least one time for each medicine with set times.';
             } else {
                 $medNames = [];
@@ -150,8 +150,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $mName = trim((string) ($row['medicine_name'] ?? ''));
                     if ($mName !== '') {
                         $medNames[] = $mName;
-                        $mTimes = ($row['dose_mode'] ?? '') === 'times' ? (string) ($row['dose_times'] ?? '') : null;
-                        $mDose = dosePatternLabel(['dose_times' => $mTimes, 'times_dose' => $row['times_dose'] ?? '', 'morning_dose' => $row['morning_dose'] ?? '', 'noon_dose' => $row['noon_dose'] ?? '', 'night_dose' => $row['night_dose'] ?? '']);
+                        $mTimes = in_array($row['dose_mode'] ?? '', ['times', 'both'], true) ? (string) ($row['dose_times'] ?? '') : null;
+                        $mPeriods = ($row['dose_mode'] ?? '') === 'times' ? [] : ['morning_dose' => $row['morning_dose'] ?? '', 'noon_dose' => $row['noon_dose'] ?? '', 'night_dose' => $row['night_dose'] ?? ''];
+                        $mDose = dosePatternLabel($mPeriods + ['dose_times' => $mTimes, 'times_dose' => $row['times_dose'] ?? '']);
                         $dosages[] = $mDose;
                         $frequencies[] = trim((string) ($row['timing'] ?? 'Any Time'));
                     }
@@ -203,6 +204,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $invCheck->execute([$userId]);
                     $allowedInvIds = array_map('intval', array_column($invCheck->fetchAll(), 'id'));
 
+                    // Every prescribed medicine has a stock entry; empty boxes in the form leave it as it is
+                    $saveStock = static function (array $row, array $item, bool $isNew) use ($pdo, $userId): void {
+                        $boxId = ensureStockRecord($pdo, $userId, $item + ['prescription_id' => null, 'created_at' => date('Y-m-d H:i:s')], $isNew);
+                        $new = [
+                            'stock_quantity' => trim((string) ($row['stock_now'] ?? '')) === '' ? null : max(0, min(1000000, (int) $row['stock_now'])),
+                            'pack_size' => parsePackSize($row['pack_size'] ?? ''),
+                            'unit_price' => parsePrice($row['unit_price'] ?? ''),
+                        ];
+                        $new = array_filter($new, static fn ($value): bool => $value !== null);
+                        if ($boxId !== null && $new) {
+                            $pdo->prepare('UPDATE medicines SET ' . implode(' = ?, ', array_keys($new)) . ' = ? WHERE id = ? AND user_id = ?')
+                                ->execute([...array_values($new), $boxId, $userId]);
+                        }
+                    };
+
                     foreach ($medicineRows as $row) {
                         $medicineName = trim((string) ($row['medicine_name'] ?? ''));
                         if ($medicineName === '') {
@@ -215,9 +231,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $doseTimes = null;
                         $timesDose = null;
                         $nightDose = trim((string) ($row['night_dose'] ?? '')) ?: '0';
-                        if (($row['dose_mode'] ?? '') === 'times') {
+                        if (in_array($row['dose_mode'] ?? '', ['times', 'both'], true)) {
                             $doseTimes = implode(',', parseDoseTimes((string) ($row['dose_times'] ?? '')));
                             $timesDose = trim((string) ($row['times_dose'] ?? '')) ?: '1';
+                        }
+                        if (($row['dose_mode'] ?? '') === 'times') {
                             $morningDose = $noonDose = $nightDose = '0';
                         }
                         $durationUnit = in_array($row['duration_unit'] ?? '', ['days', 'months', 'lifetime'], true) ? $row['duration_unit'] : 'days';
@@ -271,6 +289,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $values += ['user_id' => $userId, 'prescription_id' => $prescriptionId];
                             $pdo->prepare('INSERT INTO prescription_items (' . implode(', ', array_keys($values)) . ') VALUES (' . implode(', ', array_fill(0, count($values), '?')) . ')')
                                 ->execute(array_values($values));
+                            $saveStock($row, ['id' => (int) $pdo->lastInsertId()] + $values, true);
                             continue;
                         }
                         $keptItemIds[] = (int) $before['id'];
@@ -284,7 +303,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 $pdo->prepare('UPDATE IGNORE daily_medications SET medication_name = ?, family_member_id = ? WHERE user_id = ? AND medication_name = ? AND family_member_id <=> ?')
                                     ->execute([$medicineName, $familyMemberId, $userId, $before['medicine_name'], $before['family_member_id']]);
                             }
+                            // So does the stock entry that was made for this medicine alone
+                            $pdo->prepare('UPDATE medicines SET medicine_name = ?, family_member_id = ? WHERE id = ? AND user_id = ? AND medicine_name = ? AND family_member_id <=> ? AND is_shared = 0 AND intake_frequency = ?
+                                           AND (SELECT COUNT(*) FROM prescription_items WHERE inventory_medicine_id = medicines.id) <= 1')
+                                ->execute([$medicineName, $familyMemberId, $invMedId, $userId, $before['medicine_name'], $before['family_member_id'], FREQUENCY_FROM_PRESCRIPTION]);
                         }
+                        if (itemDoses($values) != itemDoses($before)) {
+                            carryTodaysTicks($pdo, $userId, $familyMemberId, $medicineName, itemDoses($values));
+                        }
+                        $saveStock($row, ['id' => (int) $before['id'], 'prescription_id' => $editId] + $values, false);
                     }
                     foreach (array_diff(array_keys($editingItems), $keptItemIds) as $removedId) {
                         $pdo->prepare('DELETE FROM prescription_items WHERE id = ? AND user_id = ?')->execute([$removedId, $userId]);
@@ -348,7 +375,7 @@ if ($editing && $old === null) {
         'medicines' => [],
     ];
     foreach ($editingItems as $it) {
-        $row = ['item_id' => (string) $it['id'], 'dose_mode' => $it['dose_times'] ? 'times' : 'periods'];
+        $row = ['item_id' => (string) $it['id'], 'dose_mode' => !$it['dose_times'] ? 'periods' : (array_intersect_key(itemDoses($it), DAY_PERIODS) ? 'both' : 'times')];
         foreach (['medicine_name', 'form_type', 'eye_target', 'inventory_medicine_id', 'dose_times', 'times_dose', 'morning_dose', 'noon_dose', 'night_dose', 'timing'] as $field) {
             $row[$field] = (string) $it[$field];
         }
@@ -642,6 +669,8 @@ require_once __DIR__ . '/../../includes/header.php';
   var CSRF_TOKEN = <?= json_encode(csrfToken()) ?>;
   var OLD = <?= json_encode($old, JSON_HEX_TAG) ?>;
   var INV_MEDS = <?= json_encode($inventoryMedicines, JSON_HEX_TAG) ?>;
+  var TIME_PICKS = <?= json_encode(DOSE_TIME_PICKS) ?>;
+  var EDITING = <?= $editing ? 'true' : 'false' ?>;
   var medicineIndex = 0;
   function escOpt(v) {
     return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -681,18 +710,25 @@ require_once __DIR__ . '/../../includes/header.php';
             '<label class="mb-1 block text-xs font-medium text-slate-600">Deduct stock from <span class="text-slate-400 font-normal">(link shared stock for Father &amp; Mother)</span></label>' +
             '<select name="medicines[' + medicineIndex + '][inventory_medicine_id]" class="app-input">' + invOpts + '</select>' +
           '</div>' +
+          [['stock_now', 'How many do you have now?', 'min="0" inputmode="numeric"'], ['pack_size', 'Pieces in one strip', 'min="1" inputmode="numeric"'], ['unit_price', 'Price of one piece', 'min="0" step="0.01" inputmode="decimal"']].map(function (f) {
+            return '<div><label class="mb-1 block text-xs font-medium text-slate-600">' + f[1] + '</label>' +
+              '<input type="number" ' + f[2] + ' name="medicines[' + medicineIndex + '][' + f[0] + ']" class="app-input tabular-nums" placeholder="' + (EDITING ? 'Empty = no change' : 'Optional') + '"></div>';
+          }).join('') +
           '<div class="sm:col-span-2 lg:col-span-3">' +
             '<label class="mb-1 block text-xs font-medium text-slate-600">When</label>' +
             '<select name="medicines[' + medicineIndex + '][dose_mode]" class="app-input rx-dose-mode">' +
-              '<option value="periods">Morning, noon, night</option><option value="times">Set times (every 6 or 8 hours...)</option>' +
+              '<option value="periods">Morning, noon, night</option><option value="both">Morning, noon, night and also the afternoon or another time</option><option value="times">Set times (every 6 or 8 hours...)</option>' +
             '</select>' +
           '</div>' +
           '<div class="rx-times-wrap hidden sm:col-span-2 lg:col-span-3 rounded-xl border border-slate-200 bg-white p-3">' +
             '<input type="hidden" name="medicines[' + medicineIndex + '][dose_times]" class="rx-dose-times">' +
-            '<div class="flex flex-wrap gap-2 mb-3">' +
-              [['Every 6 hours', '06:00,12:00,18:00,00:00'], ['Every 8 hours', '06:00,14:00,22:00'], ['Every 12 hours', '08:00,20:00'], ['4 times a day', '08:00,12:00,16:00,20:00']].map(function (q) {
-                return '<button type="button" class="rx-times-quick rounded-full border border-teal-200 bg-teal-50 px-3 min-h-[36px] text-xs font-semibold text-teal-800 cursor-pointer" data-times="' + q[1] + '">' + q[0] + '</button>';
-              }).join('') +
+            '<div class="rx-times-picks mb-3">' +
+              '<div class="flex flex-wrap gap-2">' +
+                Object.keys(TIME_PICKS).map(function (label) {
+                  return '<button type="button" class="rx-times-quick rounded-full border border-teal-200 bg-teal-50 px-3 min-h-[36px] text-xs font-semibold text-teal-800 cursor-pointer" data-times="' + TIME_PICKS[label] + '">' + label + '</button>';
+                }).join('') +
+              '</div>' +
+              '<p class="mt-2 text-xs text-slate-500">Choose &quot;day and night&quot; only if the doctor said that doses are needed at night too.</p>' +
             '</div>' +
             '<div class="rx-times-list flex flex-wrap items-center gap-2"></div>' +
             '<button type="button" class="rx-times-add mt-2 min-h-[40px] text-xs font-semibold text-teal-700 cursor-pointer">+ Add a time</button>' +
@@ -851,10 +887,11 @@ require_once __DIR__ . '/../../includes/header.php';
   document.addEventListener('change', function (e) {
     var rxRow = e.target.closest('.medicine-row');
     if (e.target.classList.contains('rx-dose-mode')) {
-      var byTime = e.target.value === 'times';
-      rxRow.querySelector('.rx-times-wrap').classList.toggle('hidden', !byTime);
-      rxRow.querySelectorAll('.rx-period').forEach(function (p) { p.classList.toggle('hidden', byTime); });
-      if (byTime && !rxRow.querySelector('.rx-time')) showTimes(rxRow, '06:00,14:00,22:00');
+      var mode = e.target.value;
+      rxRow.querySelector('.rx-times-wrap').classList.toggle('hidden', mode === 'periods');
+      rxRow.querySelector('.rx-times-picks').classList.toggle('hidden', mode === 'both');
+      rxRow.querySelectorAll('.rx-period').forEach(function (p) { p.classList.toggle('hidden', mode === 'times'); });
+      if (mode !== 'periods') showTimes(rxRow, mode === 'both' ? '17:00' : '06:00,14:00,22:00');
     }
     if (e.target.classList.contains('rx-time')) saveTimes(rxRow);
     if (e.target.classList.contains('rx-dose-times') && e.target.value) showTimes(rxRow, e.target.value);
@@ -882,6 +919,8 @@ require_once __DIR__ . '/../../includes/header.php';
     if (nameInput && item.strength && nameInput.value.indexOf(item.strength) === -1) {
       nameInput.value = item.brand_name + ' ' + item.strength;
     }
+    var priceInput = row.querySelector('input[name$="[unit_price]"]');
+    if (priceInput && priceInput.value === '' && item.unit_mrp !== null && !isNaN(item.unit_mrp)) priceInput.value = Number(item.unit_mrp).toFixed(2);
     var formSelect = row.querySelector('select[name$="[form_type]"]');
     if (formSelect && item.form_type) {
       for (var i = 0; i < formSelect.options.length; i++) {

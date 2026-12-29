@@ -30,7 +30,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $medicines = getAllMedicines($userId);
-$daysLeft = stockDaysLeft(dailyScheduleItems(getDbConnection(), $userId), $medicines);
+$scheduleItems = dailyScheduleItems(getDbConnection(), $userId);
+$daysLeft = stockDaysLeft($scheduleItems, $medicines);
+$takers = medicineTakers($scheduleItems, $medicines);
+
+// Whose medicine it is: everyone who takes it, or the person it was added for
+$people = ['self' => ['name' => 'Myself', 'count' => 0, 'pieces' => 0]];
+foreach ($medicines as &$medicine) {
+    $medicine['people'] = [];
+    foreach ($takers[(int) $medicine['id']] ?? [$medicine] as $person) {
+        $key = $person['family_member_id'] === null ? 'self' : (string) $person['family_member_id'];
+        $people[$key] ??= ['name' => (string) $person['family_member_name'], 'count' => 0, 'pieces' => 0];
+        if (!isset($medicine['people'][$key])) {
+            $medicine['people'][$key] = $people[$key]['name'];
+            $people[$key]['count']++;
+            $people[$key]['pieces'] += !empty($medicine['deduct_on_take']) ? (int) $medicine['stock_quantity'] : 0;
+        }
+    }
+    $medicine['patterns'] = array_unique(array_map('dosePatternLabel', $takers[(int) $medicine['id']] ?? []))
+        ?: ($medicine['intake_frequency'] === 'Not specified' ? [] : [$medicine['intake_frequency']]);
+}
+unset($medicine);
+$activePerson = (string) ($_GET['member'] ?? 'all');
+$activePerson = isset($people[$activePerson]) ? $activePerson : 'all';
 
 $totalCount = count($medicines);
 $lowStockCount = 0;
@@ -118,6 +140,18 @@ require_once __DIR__ . '/../../includes/header.php';
                         </a>
                     </div>
                 <?php else: ?>
+                    <?php if (count($people) > 1): ?>
+                        <!-- Who has how much -->
+                        <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1 mb-4" role="group" aria-label="Filter by family member">
+                            <?php foreach (['all' => ['name' => 'Everyone', 'count' => $totalCount, 'pieces' => null]] + $people as $key => $person): ?>
+                                <button type="button" data-med-person="<?= e($key) ?>" aria-pressed="<?= (string) $key === $activePerson ? 'true' : 'false' ?>" class="person-chip shrink-0 rounded-2xl px-4 py-2 text-left min-h-[56px]">
+                                    <span class="block text-sm font-semibold"><?= e($person['name']) ?></span>
+                                    <span class="block text-[11px] tabular-nums"><span><?= $person['count'] ?> medicine<?= $person['count'] === 1 ? '' : 's' ?></span><?php if ($person['pieces'] !== null): ?> · <span><?= $person['pieces'] ?> pieces</span><?php endif; ?></span>
+                                </button>
+                            <?php endforeach; ?>
+                        </div>
+                    <?php endif; ?>
+
                     <!-- Search & Status Filter Chips -->
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
                         <div class="relative flex-1 sm:max-w-xs">
@@ -152,17 +186,21 @@ require_once __DIR__ . '/../../includes/header.php';
                                 $medicine['form_type'],
                                 $medicine['dosage_strength'],
                                 $medicine['intake_frequency'],
-                                $medicine['family_member_name'] ?: 'Myself',
+                                implode(' ', $medicine['people']),
                             ]);
                             ?>
                             <article class="rounded-2xl border p-4 <?= $isExpired ? 'border-rose-200 bg-rose-50/40' : 'border-slate-200/90 bg-slate-50/40' ?>"
                                      data-med-item
                                      data-med-status="<?= e(implode(' ', $statusTokens)) ?>"
+                                     data-med-people="<?= e(implode(' ', array_keys($medicine['people']))) ?>"
                                      data-med-search="<?= e($searchBlob) ?>">
                                 <div class="flex items-start justify-between gap-3">
                                     <div class="min-w-0">
-                                        <h3 class="text-[15px] font-bold text-slate-900 truncate"><?= e($medicine['medicine_name']) ?></h3>
-                                        <p class="mt-0.5 text-xs text-slate-500"><?= e($medicine['form_type']) ?> · <?= e($medicine['dosage_strength']) ?> · <?= e($medicine['intake_frequency']) ?></p>
+                                        <a href="<?= e(appUrl('modules/medicines/profile.php?id=' . (int) $medicine['id'])) ?>" class="block min-h-[44px]">
+                                            <h3 class="flex items-center gap-1 text-[15px] font-bold text-slate-900"><span class="truncate"><?= e($medicine['medicine_name']) ?></span><?= icon('chevron-right', 'w-4 h-4 shrink-0 text-teal-700') ?></h3>
+                                            <p class="mt-0.5 text-xs text-slate-500"><?php foreach ([...medicineFacts($medicine), ...$medicine['patterns']] as $i => $fact): ?><?= $i ? ' · ' : '' ?><span><?= e($fact) ?></span><?php endforeach; ?></p>
+                                            <p class="mt-0.5 flex items-center gap-1 text-xs font-medium text-slate-700"><?= icon('user', 'w-3 h-3 shrink-0') ?><span><?php foreach (array_values($medicine['people']) as $i => $name): ?><?= $i ? ', ' : '' ?><span><?= e($name) ?></span><?php endforeach; ?></span></p>
+                                        </a>
                                         <div class="mt-1.5 flex flex-wrap gap-1.5">
                                             <?php if (!empty($medicine['is_shared'])): ?>
                                                 <span class="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-700"><?= icon('users', 'w-3 h-3') ?> Shared Stock</span>
@@ -188,6 +226,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                     <div class="rounded-xl bg-white border border-slate-200/70 p-2.5">
                                         <p class="text-slate-400">Stock</p>
                                         <p class="mt-0.5 font-bold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?></p>
+                                        <?php if ((int) $medicine['stock_quantity'] === 0): ?><a href="<?= e(appUrl('modules/medicines/profile.php?id=' . (int) $medicine['id'] . '#stock')) ?>" class="inline-flex items-center min-h-[32px] font-semibold text-teal-700 underline">Add stock</a><?php endif; ?>
                                         <?php if (isset($daysLeft[(int) $medicine['id']])): ?><p class="mt-0.5 text-[11px] text-slate-500"><?= e(stockDaysLabel($daysLeft[(int) $medicine['id']])) ?></p><?php endif; ?>
                                     </div>
                                     <div class="rounded-xl bg-white border border-slate-200/70 p-2.5">
@@ -265,22 +304,23 @@ require_once __DIR__ . '/../../includes/header.php';
                                         $medicine['form_type'],
                                         $medicine['dosage_strength'],
                                         $medicine['intake_frequency'],
-                                        $medicine['family_member_name'] ?: 'Myself',
+                                        implode(' ', $medicine['people']),
                                     ]);
                                     ?>
                                     <tr class="hover:bg-slate-50/70 transition <?= $isExpired ? 'bg-rose-50/30' : '' ?>"
                                         data-med-item
                                         data-med-status="<?= e(implode(' ', $statusTokens)) ?>"
+                                        data-med-people="<?= e(implode(' ', array_keys($medicine['people']))) ?>"
                                         data-med-search="<?= e($searchBlob) ?>">
                                         <td class="py-3.5 pr-4">
                                             <p class="font-semibold text-slate-900 flex items-center flex-wrap gap-1.5">
-                                                <span><?= e($medicine['medicine_name']) ?></span>
+                                                <a href="<?= e(appUrl('modules/medicines/profile.php?id=' . (int) $medicine['id'])) ?>" class="py-1 text-teal-800 hover:underline"><?= e($medicine['medicine_name']) ?></a>
                                                 <?php if (!empty($medicine['is_shared'])): ?>
                                                     <span class="rounded-full bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">Shared</span>
                                                 <?php endif; ?>
                                             </p>
                                             <p class="text-xs text-slate-500">
-                                                <?= e($medicine['form_type']) ?> · <?= e($medicine['dosage_strength']) ?> · <?= e($medicine['family_member_name'] ?: 'Myself') ?>
+                                                <?php foreach ([...medicineFacts($medicine), ...array_values($medicine['people'])] as $i => $fact): ?><?= $i ? ' · ' : '' ?><span><?= e($fact) ?></span><?php endforeach; ?>
                                                 <?php $desktopEye = eyeTargetLabel($medicine['eye_target'] ?? null); if ($desktopEye !== ''): ?> · <span class="text-sky-700 font-medium"><?= e($desktopEye) ?></span><?php endif; ?>
                                             </p>
                                             <?php if ($dOpen !== null): ?>
@@ -294,7 +334,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 </form>
                                             <?php endif; ?>
                                         </td>
-                                        <td class="py-3.5 px-3 text-slate-600"><?= e($medicine['intake_frequency']) ?></td>
+                                        <td class="py-3.5 px-3 text-slate-600"><?php foreach (array_values($medicine['patterns']) as $i => $pattern): ?><?= $i ? ', ' : '' ?><span><?= e($pattern) ?></span><?php endforeach; ?></td>
                                         <td class="py-3.5 px-3 whitespace-nowrap">
                                             <?php if ($dur['is_lifetime']): ?>
                                                 <span class="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-xs font-semibold text-teal-800">
@@ -306,7 +346,7 @@ require_once __DIR__ . '/../../includes/header.php';
                                                 <span class="text-xs font-medium text-slate-700 tabular-nums"><?= e($dur['label']) ?></span>
                                             <?php endif; ?>
                                         </td>
-                                        <td class="py-3.5 px-3 font-semibold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?><?php if (isset($daysLeft[(int) $medicine['id']])): ?><span class="block text-[11px] font-normal text-slate-500 whitespace-nowrap"><?= e(stockDaysLabel($daysLeft[(int) $medicine['id']])) ?></span><?php endif; ?></td>
+                                        <td class="py-3.5 px-3 font-semibold text-slate-900 tabular-nums"><?= (int) $medicine['stock_quantity'] ?><?php if ((int) $medicine['stock_quantity'] === 0): ?> <a href="<?= e(appUrl('modules/medicines/profile.php?id=' . (int) $medicine['id'] . '#stock')) ?>" class="inline-flex items-center min-h-[32px] text-xs font-semibold text-teal-700 underline">Add stock</a><?php endif; ?><?php if (isset($daysLeft[(int) $medicine['id']])): ?><span class="block text-[11px] font-normal text-slate-500 whitespace-nowrap"><?= e(stockDaysLabel($daysLeft[(int) $medicine['id']])) ?></span><?php endif; ?></td>
                                         <td class="py-3.5 px-3 text-slate-600 tabular-nums whitespace-nowrap"><?= e($medicine['expiry_date'] ?: '—') ?></td>
                                         <td class="py-3.5 px-3 whitespace-nowrap">
                                             <?php if ($isExpired): ?>

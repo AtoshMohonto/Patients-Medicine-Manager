@@ -49,9 +49,12 @@ require_once __DIR__ . '/../includes/header.php';
     <?php require_once __DIR__ . '/../includes/sidebar.php'; ?>
     <main class="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 mobile-nav-spacer">
         <div class="max-w-5xl mx-auto space-y-5 sm:space-y-6">
-            <div>
+            <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0">
                 <h1 class="text-2xl font-bold tracking-tight text-slate-900">Admin dashboard</h1>
                 <p class="mt-0.5 text-sm text-slate-500">You see accounts and totals here. Each person's medicines and files stay private to them.</p>
+                </div>
+                <a href="<?= e(appUrl('admin/site.php')) ?>" class="btn-secondary"><?= icon('home', 'w-4 h-4') ?><span>Edit home page</span></a>
             </div>
 
             <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
